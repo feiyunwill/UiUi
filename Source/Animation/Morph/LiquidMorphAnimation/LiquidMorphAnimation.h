@@ -5,10 +5,10 @@
 
 #pragma once
 
-#include "Source/AnimationKit/LiquidMorphAnimation/MorphAnimationContext.h"
-#include "Source/AnimationKit/MagicMorphLayer/MagicMorphLayer.h"
-#include "Source/AnimationKit/MorphAnimationSettings/MorphAnimationSettings.h"
-#include "Source/AnimationKit/SpringAnimationState/SpringAnimationState.h"
+#include "Source/Animation/Morph/LiquidMorphAnimation/MorphAnimationContext.h"
+#include "Source/Animation/Morph/MagicMorphLayer/MagicMorphLayer.h"
+#include "Source/Animation/Morph/MorphAnimationSettings/MorphAnimationSettings.h"
+#include "UiUi/Animation/SpringState.h"
 #include <array>
 #include <functional>
 #include <optional>
@@ -21,7 +21,7 @@ class SDFElementLayer;
 class SDFLayer;
 } // namespace ipr
 
-namespace uiui::detail::animationKit {
+namespace uiui::detail::morph {
 // One side of a morph in the container's coordinates: the item's model size about its presented
 // centre (a targeted preview's frame).
 struct MorphItem {
@@ -45,7 +45,7 @@ struct MorphPivot {
     std::shared_ptr<MorphItemCoordinator> coordinator;
 };
 
-// An SDF element AnimationKit adds to the host's glass group ("Add SDF Elements").
+// An SDF element added to the host's glass group for the morph contour.
 struct MorphShape {
     ipr::Rect rect;
     double cornerRadius = 0;
@@ -70,8 +70,7 @@ class LiquidMorphAnimation {
 
     void setContainerSize(ipr::Size size);
 
-    // The screen scale AnimationKit's context reports: one pixel is the settling threshold of the
-    // point-valued channels.
+    // Display scale used for pixel-calibrated settling tolerances on point-valued channels.
     void setPointScale(double scale) {
         pointScale_ = scale > 0 ? scale : 1;
     }
@@ -106,7 +105,7 @@ class LiquidMorphAnimation {
 
     // The blur of the blobs' union: the glass group's and the lensing field's gaussianRadius.
     double unionGaussianRadius() const {
-        return unionRadius_.presented();
+        return unionRadius_.value();
     }
 
     // Removes the portals, restoring the items' contents in place.
@@ -146,21 +145,21 @@ class LiquidMorphAnimation {
         ItemKind kind = ItemKind::Pivot;
         ipr::Size itemSize;
         double radius = 0;
-        SpringAnimationState progress{0};
+        SpringState progress{0};
     };
 
     // A morph blob with its animated layout, morph layer, and vertical kick state.
     struct Blob {
-        SpringAnimationState x;
-        SpringAnimationState y;
-        SpringAnimationState scaleX{1};
-        SpringAnimationState scaleY{1};
+        SpringState x;
+        SpringState y;
+        SpringState scaleX{1};
+        SpringState scaleY{1};
         // Animated content width, height, and corner radius channels.
-        SpringAnimationState width;
-        SpringAnimationState height;
-        SpringAnimationState radius;
-        SpringAnimationState kickAmount;
-        SpringAnimationState kickScale{1};
+        SpringState width;
+        SpringState height;
+        SpringState radius;
+        SpringState kickAmount;
+        SpringState kickScale{1};
         ipr::Size viewSize;
         // Bottom first; the last is the top destination.
         std::vector<Destination> destinations;
@@ -186,8 +185,7 @@ class LiquidMorphAnimation {
 
     Write stepWrite(const SpringParameters &parameters) const;
 
-    void
-    write(SpringAnimationState &channel, double value, const Write &how, double componentEpsilon = 0) const;
+    void write(SpringState &channel, double value, const Write &how, double componentEpsilon = 0) const;
 
     // Initializes a blob at its target state without animation.
     void setUp(Blob &blob, const State &target);
@@ -244,11 +242,11 @@ class LiquidMorphAnimation {
     // The lensing key paths: the lensing layer's displacementMap.inputAmount and gaussianBlur.inputRadius,
     // the lensing field's effect.height, the portal container's sublayerTransform scale and the field's
     // union gaussianRadius, with the lensing layers' initial values.
-    SpringAnimationState lensingAmount_{-0.001};
-    SpringAnimationState lensingBlur_{0};
-    SpringAnimationState lensingHeight_{20};
-    SpringAnimationState lensingScale_{1};
-    SpringAnimationState unionRadius_{0};
+    SpringState lensingAmount_{-0.001};
+    SpringState lensingBlur_{0};
+    SpringState lensingHeight_{20};
+    SpringState lensingScale_{1};
+    SpringState unionRadius_{0};
     double pointScale_ = 1;
     ipr::Size containerSize_;
     std::shared_ptr<ipr::Layer> lensing_;
@@ -258,4 +256,4 @@ class LiquidMorphAnimation {
     std::shared_ptr<ipr::BlurFilter> lensingBlurFilter_;
     std::shared_ptr<ipr::DisplacementMapFilter> lensingDisplacement_;
 };
-} // namespace uiui::detail::animationKit
+} // namespace uiui::detail::morph

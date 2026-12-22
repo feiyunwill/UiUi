@@ -30,18 +30,6 @@ double rubberBandAxis(double value, double threshold) {
 
 } // namespace
 
-bool ContextMenuPanController::Channel::advance(const Spring &spring, double delta, double tolerance) {
-    if (delta > 0) {
-        spring.update(value, velocity, target, delta);
-    }
-    if (std::abs(value - target) < tolerance && std::abs(velocity) < tolerance * 10) {
-        value = target;
-        velocity = 0;
-        return false;
-    }
-    return true;
-}
-
 std::shared_ptr<ContextMenuPanController> ContextMenuPanController::create(
     const std::shared_ptr<View> &containerView, ContextMenuPanControllerDelegate *delegate
 ) {
@@ -119,9 +107,9 @@ void ContextMenuPanController::setWaitingForInitialTouchEnd(bool waiting) {
 
 PanVisualState ContextMenuPanController::visualState() const {
     return {
-        {offsetX_.value, offsetY_.value},
-        scaleMultiplier_.value,
-        std::clamp(menuCollapse_.value, 0.0, 1.0),
+        {offsetX_.value(), offsetY_.value()},
+        scaleMultiplier_.value(),
+        std::clamp(menuCollapse_.value(), 0.0, 1.0),
         dragging_
     };
 }
@@ -199,12 +187,12 @@ void ContextMenuPanController::handlePan() {
         dragging_ = true;
         const bool canSwipeDown = canSwipeDownToDismiss();
         const auto rubberBanded = rubberBandedTranslation(raw, canSwipeDown);
-        offsetX_.target = rubberBanded.x;
-        offsetY_.target = rubberBanded.y;
-        scaleMultiplier_.target = platterScaleMultiplierForTranslation(
-            rubberBanded, delegate_->panControllerRestingPlatterHeight()
+        offsetX_.setTarget(rubberBanded.x);
+        offsetY_.setTarget(rubberBanded.y);
+        scaleMultiplier_.setTarget(
+            platterScaleMultiplierForTranslation(rubberBanded, delegate_->panControllerRestingPlatterHeight())
         );
-        menuCollapse_.target = (canSwipeDown && rubberBanded.y > swipeDownTearOffThreshold) ? 1.0 : 0.0;
+        menuCollapse_.setTarget((canSwipeDown && rubberBanded.y > swipeDownTearOffThreshold) ? 1.0 : 0.0);
         delegate_->panControllerDidUpdate();
         return;
     }
@@ -224,21 +212,21 @@ void ContextMenuPanController::handlePan() {
 }
 
 void ContextMenuPanController::returnToDetent() {
-    offsetX_.target = 0;
-    offsetY_.target = 0;
-    scaleMultiplier_.target = 1.0;
-    menuCollapse_.target = 0.0;
+    offsetX_.setTarget(0.0);
+    offsetY_.setTarget(0.0);
+    scaleMultiplier_.setTarget(1.0);
+    menuCollapse_.setTarget(0.0);
 }
 
 void ContextMenuPanController::prepareForDismissal() {
     setEnabled(false);
     dragging_ = false;
     dismissing_ = true;
-    offsetX_.target = 0;
-    offsetY_.target = 0;
-    scaleMultiplier_.target = 1.0;
-    if (menuCollapse_.value > 0.05) {
-        menuCollapse_.target = 1.0;
+    offsetX_.setTarget(0.0);
+    offsetY_.setTarget(0.0);
+    scaleMultiplier_.setTarget(1.0);
+    if (menuCollapse_.value() > 0.05) {
+        menuCollapse_.setTarget(1.0);
     }
 }
 
@@ -246,10 +234,10 @@ bool ContextMenuPanController::advance(double delta) {
     const auto &spring =
         dismissing_ ? panDismissalSpring : (dragging_ ? panTrackingSpring : panDetentReturnSpring);
     bool pending = false;
-    pending |= offsetX_.advance(spring, delta, 0.5);
-    pending |= offsetY_.advance(spring, delta, 0.5);
-    pending |= scaleMultiplier_.advance(spring, delta, 0.001);
-    pending |= menuCollapse_.advance(spring, delta, 0.005);
+    pending |= offsetX_.advance(delta, spring, {0.5, 5.0});
+    pending |= offsetY_.advance(delta, spring, {0.5, 5.0});
+    pending |= scaleMultiplier_.advance(delta, spring, SpringTolerance::standard());
+    pending |= menuCollapse_.advance(delta, spring, {0.005, 0.05});
     return pending;
 }
 

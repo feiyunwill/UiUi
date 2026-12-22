@@ -469,10 +469,6 @@ class ScrollView : public View {
 
     ipr::Point rubberBandContentOffsetForOffset(ipr::Point offset, bool &outsideX, bool &outsideY) const;
 
-    double pagingSpringPull() const;
-
-    double pagingFriction() const;
-
     // The pixel-rounded offset range pages are clamped to.
     struct PagingRange {
         ipr::Point minimum_;

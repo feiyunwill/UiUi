@@ -414,8 +414,8 @@ void FlexInteraction::setGlowConfiguration(FlexGlowConfiguration configuration) 
         throw std::invalid_argument("Glow luminance must be finite and in [0, 1]");
     }
     glowConfiguration_ = configuration;
-    if (glowTarget_ > 0) {
-        showGlow(glowLocation_);
+    if (glowOpacity_.target() > 0) {
+        showGlow({glowLocationX_.target(), glowLocationY_.target()});
     }
 }
 
@@ -447,7 +447,7 @@ void FlexInteraction::deactivate() {
     integrator_.reset();
     movementSampleTime_.reset();
     lastMovement_ = {};
-    glowTarget_ = 0;
+    glowOpacity_.setTarget(0.0);
     setNeedsAnimationUpdate();
 }
 
@@ -513,7 +513,7 @@ void FlexInteraction::cleanup() {
     animation_.reset();
     translation_ = internalTranslation_ = {};
     timestamp_.reset();
-    pulsePosition_ = pulseVelocity_ = 0;
+    pulsePosition_.snap(0.0);
     integrator_.reset();
     movementSampleTime_.reset();
     lastMovement_ = {};
@@ -575,7 +575,7 @@ void FlexInteraction::receiveContact(int phase, ipr::Point point, ipr::Point ini
     }
     if (phase == static_cast<int>(GestureState::Began)) {
         // A beginning pan sets translationY to 0 at rest without animation.
-        pulsePosition_ = pulseVelocity_ = 0;
+        pulsePosition_.snap(0.0);
         contact_ = true;
         contactSampled_ = releaseAfterSample_ = false;
         if (resolvedActivationMode() == FlexActivationMode::OnContact) {
@@ -591,7 +591,8 @@ void FlexInteraction::receiveContact(int phase, ipr::Point point, ipr::Point ini
                                              local->x - bounds.origin.x - initialTouch_.x,
                                              local->y - bounds.origin.y - initialTouch_.y
                                          ) > 50;
-            glowLocation_ = clipped;
+            glowLocationX_.setTarget(clipped.x);
+            glowLocationY_.setTarget(clipped.y);
         }
     } else {
         contact_ = false;
@@ -606,7 +607,7 @@ void FlexInteraction::receiveContact(int phase, ipr::Point point, ipr::Point ini
             }
         }
         if (!releaseAfterSample_) {
-            glowTarget_ = 0;
+            glowOpacity_.setTarget(0.0);
         }
     }
     setNeedsAnimationUpdate();
@@ -623,7 +624,7 @@ void FlexInteraction::cancelContact() {
     if (resolvedActivationMode() == FlexActivationMode::OnContact) {
         deactivate();
     }
-    glowTarget_ = 0;
+    glowOpacity_.setTarget(0.0);
     setNeedsAnimationUpdate();
 }
 
@@ -643,27 +644,30 @@ void FlexInteraction::showGlow(ipr::Point location) {
         host->addPrivateSubview(glow_);
     }
     if (littleGlow_) {
-        glowTails_.push_back(
-            {littleGlow_, littleGlow_->alpha(), littleVelocity_, glowScale_, glowScaleVelocity_}
-        );
+        SpringState tailOpacity(littleGlow_->alpha(), Spring::fromResponse(0.5, 1.0));
+        tailOpacity.setVelocity(littleOpacity_.velocity());
+        tailOpacity.setTarget(0.0);
+        SpringState tailScale(glowScale_.value(), Spring::fromResponse(0.5, 1.0));
+        tailScale.setVelocity(glowScale_.velocity());
+        tailScale.setTarget(4.0);
+        glowTails_.push_back({littleGlow_, tailOpacity, tailScale});
     }
     littleGlow_ = std::make_shared<GlowView>(
         true, glowConfiguration_, host->traitCollection().userInterfaceStyle == UserInterfaceStyle::Dark
     );
     littleGlow_->setAlpha(0);
     glow_->addSubview(littleGlow_);
-    littleOpacity_ = littleVelocity_ = 0;
+    littleOpacity_.snap(0.0);
     const auto size = host->bounds().size;
     bigGlow_->setFrame({0, 0, size.width, size.height});
     const double diameter = std::min(160.0, 1.5 * std::min(size.width, size.height));
     littleGlow_->setBounds({0, 0, diameter, diameter});
     littleGlow_->setCenter(location);
-    glowScale_ = 1;
-    glowScaleVelocity_ = 0;
+    glowScale_.snap(1.0);
     dissipated_ = false;
-    glowLocation_ = location;
-    glowLocationVelocity_ = {};
-    glowTarget_ = 1;
+    glowLocationX_.snap(location.x);
+    glowLocationY_.snap(location.y);
+    glowOpacity_.setTarget(1.0);
     setNeedsAnimationUpdate();
 }
 
@@ -676,37 +680,37 @@ void FlexInteraction::updateGlow(double dt) {
         removeGlow();
         return;
     }
+    constexpr SpringTolerance continuous{0.0, 0.0};
     for (auto &tail : glowTails_) {
-        const auto spring = Spring::fromResponse(0.5, 1);
-        spring.update(tail.opacity, tail.opacityVelocity, 0, dt);
-        spring.update(tail.scale, tail.scaleVelocity, 4, dt);
-        tail.view->setAlpha(tail.opacity);
-        tail.view->setTransform(ipr::Transform3D::scale(tail.scale, tail.scale));
+        tail.opacity.advance(dt, continuous);
+        tail.scale.advance(dt, continuous);
+        tail.view->setAlpha(tail.opacity.value());
+        tail.view->setTransform(ipr::Transform3D::scale(tail.scale.value(), tail.scale.value()));
     }
     std::erase_if(glowTails_, [](const auto &tail) {
-        if (tail.opacity > 0.001) {
+        if (tail.opacity.value() > 0.001) {
             return false;
         }
         tail.view->removeFromSuperview();
         return true;
     });
     const auto s = specification(host->bounds().size, variant_);
-    const auto opacitySpring = Spring::fromResponse(glowTarget_ > 0 ? 0.1 : 0.5, 1);
-    opacitySpring.update(glowOpacity_, glowVelocity_, glowTarget_, dt);
-    Spring::fromResponse(dissipated_ || glowTarget_ == 0 ? 0.5 : 0.1, 1)
-        .update(littleOpacity_, littleVelocity_, glowTarget_ * (dissipated_ ? 0.5 : 1), dt);
-    auto location = littleGlow_->center();
-    const auto trackingSpring = Spring::fromResponse(0.15, 1);
-    trackingSpring.update(location.x, glowLocationVelocity_.x, glowLocation_.x, dt);
-    trackingSpring.update(location.y, glowLocationVelocity_.y, glowLocation_.y, dt);
-    littleGlow_->setCenter(location);
+    const double glowTarget = glowOpacity_.target();
+    glowOpacity_.advance(dt, Spring::fromResponse(glowTarget > 0 ? 0.1 : 0.5, 1), continuous);
+    littleOpacity_.setTarget(glowTarget * (dissipated_ ? 0.5 : 1));
+    littleOpacity_.advance(
+        dt, Spring::fromResponse(dissipated_ || glowTarget == 0 ? 0.5 : 0.1, 1), continuous
+    );
+    glowLocationX_.advance(dt, continuous);
+    glowLocationY_.advance(dt, continuous);
+    littleGlow_->setCenter({glowLocationX_.value(), glowLocationY_.value()});
     bigGlow_->setFrame({0, 0, host->bounds().size.width, host->bounds().size.height});
-    bigGlow_->setAlpha(s.bigGlow * glowOpacity_);
-    littleGlow_->setAlpha(s.littleGlow * littleOpacity_);
-    Spring::fromResponse(dissipated_ || glowTarget_ == 0 ? 0.5 : 0.1, 1)
-        .update(glowScale_, glowScaleVelocity_, glowTarget_ == 0 ? 4 : (dissipated_ ? 2 : 1), dt);
-    littleGlow_->setTransform(ipr::Transform3D::scale(glowScale_, glowScale_));
-    if (glowTarget_ == 0 && glowOpacity_ < 0.001 && glowTails_.empty()) {
+    bigGlow_->setAlpha(s.bigGlow * glowOpacity_.value());
+    littleGlow_->setAlpha(s.littleGlow * littleOpacity_.value());
+    glowScale_.setTarget(glowTarget == 0 ? 4 : (dissipated_ ? 2 : 1));
+    glowScale_.advance(dt, Spring::fromResponse(dissipated_ || glowTarget == 0 ? 0.5 : 0.1, 1), continuous);
+    littleGlow_->setTransform(ipr::Transform3D::scale(glowScale_.value(), glowScale_.value()));
+    if (glowTarget == 0 && glowOpacity_.value() < 0.001 && glowTails_.empty()) {
         removeGlow();
     }
 }
@@ -720,8 +724,9 @@ void FlexInteraction::removeGlow() {
         bigGlow_.reset();
         littleGlow_.reset();
     }
-    glowOpacity_ = littleOpacity_ = glowTarget_ = 0;
-    glowVelocity_ = littleVelocity_ = 0;
+    glowOpacity_.snap(0.0);
+    littleOpacity_.snap(0.0);
+    glowScale_.snap(1.0);
 }
 
 void FlexInteraction::applyUpdate() {
@@ -794,7 +799,8 @@ bool FlexInteraction::advanceAnimations(double timestamp) {
         // For the menu variant a changed pan animates translationY toward the translation with
         // trackingDampingRatio 0.548 and trackingResponse 0.574, no retarget impulse; its velocity drives
         // the pulse.
-        Spring::fromResponse(0.574, 0.548).update(pulsePosition_, pulseVelocity_, translation_.y, dt);
+        pulsePosition_.setTarget(translation_.y);
+        pulsePosition_.advance(dt, {0.0, 0.0});
     }
     const bool rested = animation_.advance(dt);
     const auto desired = target(
@@ -807,7 +813,7 @@ bool FlexInteraction::advanceAnimations(double timestamp) {
         active_,
         liftEnabled_,
         flexEnabled_,
-        pulseVelocity_,
+        pulsePosition_.velocity(),
         host->outermostLayer()->anchorPoint().y
     );
     const bool settled =

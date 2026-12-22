@@ -7,10 +7,14 @@
 #include <cmath>
 
 namespace uiui {
+namespace {
+constexpr std::array<double, 4> identityValues{1, 1, 0, 0};
+} // namespace
+
 void FlexAnimation::reset() {
-    values_ = {1, 1, 0, 0};
-    velocities_ = {};
-    targets_ = {1, 1, 0, 0};
+    for (size_t i = 0; i < 4; ++i) {
+        channels_[i].snap(identityValues[i]);
+    }
 }
 
 // Retargets the running spring while preserving the current presented values and velocities.
@@ -20,43 +24,32 @@ bool FlexAnimation::retarget(const FlexUpdate &target, const Spring &spring, dou
     };
     bool changed = false;
     for (size_t i = 0; i < 4; ++i) {
-        if (targets[i] == targets_[i]) {
-            continue;
+        if (targets[i] != channels_[i].target()) {
+            changed = true;
+            channels_[i].retarget(targets[i], spring, retargetImpulse);
+        } else {
+            channels_[i].setSpring(spring);
         }
-        changed = true;
-        if (retargetImpulse > 0) {
-            velocities_[i] += (targets[i] - targets_[i]) * (retargetImpulse * spring.stiffness());
-        }
-        targets_[i] = targets[i];
     }
-    spring_ = spring;
     return changed;
 }
 
 bool FlexAnimation::advance(double interval) {
     bool settled = true;
-    for (size_t i = 0; i < 4; ++i) {
-        spring_.update(values_[i], velocities_[i], targets_[i], interval);
-        const bool rests = std::abs(values_[i] - targets_[i]) < .00001 && std::abs(velocities_[i]) < .0001;
-        if (rests) {
-            // Land exactly on the target: a settled component otherwise keeps drifting by
-            // sub-epsilon amounts every tick, which consumers see as a changed output forever.
-            values_[i] = targets_[i];
-            velocities_[i] = 0;
-        }
-        settled &= rests;
+    for (auto &channel : channels_) {
+        settled &= !channel.advance(interval, SpringTolerance::fine());
     }
     return settled;
 }
 
 FlexUpdate FlexAnimation::output() const {
-    return {{values_[0], values_[1]}, {values_[2], values_[3]}, false};
+    return {{channels_[0].value(), channels_[1].value()}, {channels_[2].value(), channels_[3].value()}, false};
 }
 
 bool FlexAnimation::isSettled() const {
-    const std::array<double, 4> identity{1, 1, 0, 0};
     for (size_t i = 0; i < 4; ++i) {
-        if (std::abs(values_[i] - identity[i]) >= .0001 || std::abs(velocities_[i]) >= .001) {
+        if (std::abs(channels_[i].value() - identityValues[i]) >= 1e-4 ||
+            std::abs(channels_[i].velocity()) >= 1e-3) {
             return false;
         }
     }

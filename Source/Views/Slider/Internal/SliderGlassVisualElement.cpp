@@ -211,7 +211,7 @@ void SliderGlassVisualElement::setValue(float, bool animated) {
         setNeedsAnimationUpdate();
     } else {
         valueSpring_.snap(target);
-        if (!pressScaleSpring_.isAnimating()) {
+        if (pressScaleSpring_.isSettled(SpringTolerance::fine())) {
             animationTimestamp_.reset();
         }
     }
@@ -551,7 +551,7 @@ void SliderGlassVisualElement::handlePan() {
 
     if (state == GestureState::Began || state == GestureState::Changed) {
         if (state == GestureState::Began) {
-            panTarget_ = valueSpring_.value_;
+            panTarget_ = valueSpring_.value();
             previousPanTranslation_ = 0.0;
             panActive_ = true;
         }
@@ -586,10 +586,10 @@ void SliderGlassVisualElement::handlePan() {
     if (state == GestureState::Ended || state == GestureState::Cancelled || state == GestureState::Failed) {
         const double vx = pan_->velocityInView(self).value_or(ipr::Point{}).x;
         const double vNorm = trackLength > 0.0 ? ((isRTL ? -vx : vx) * speedMultiplier / trackLength) : 0.0;
-        const double projected = valueSpring_.value_ + releaseProjectionSeconds * vNorm;
+        const double projected = valueSpring_.value() + releaseProjectionSeconds * vNorm;
         const double releaseCandidate =
             (trackLength > 0.0 &&
-             std::abs(projected - valueSpring_.value_) >= releaseProjectionThresholdPoints / trackLength)
+             std::abs(projected - valueSpring_.value()) >= releaseProjectionThresholdPoints / trackLength)
                 ? projected
                 : panTarget_;
         const double clampedReleaseTarget =
@@ -696,13 +696,13 @@ void SliderGlassVisualElement::applyPresentationState() {
         const bool isRTL = layoutsRightToLeft();
         const bool isThumbless = (slider->sliderStyle() == SliderStyle::Thumbless);
 
-        const double u = rubberbandNormalizedValue(valueSpring_.value_, nominalWidth);
+        const double u = rubberbandNormalizedValue(valueSpring_.value(), nominalWidth);
         const double overflow = (u < 0.0) ? u : std::max(u - 1.0, 0.0);
         const double pixelOverflow = nominalWidth * overflow;
         const double absOverflow = std::abs(pixelOverflow);
 
         const double stretchedWidth = std::max(0.0, nominalWidth + stretchWidthFactor * absOverflow);
-        const double pressScale = isThumbless ? pressScaleSpring_.value_ : 1.0;
+        const double pressScale = isThumbless ? pressScaleSpring_.value() : 1.0;
         const double expandedHeight = nominalHeight * pressScale;
         const double minSquishedHeight =
             std::max(0.0, std::min(expandedHeight * squishFactor, expandedHeight - minSquishPoints));
@@ -747,8 +747,8 @@ void SliderGlassVisualElement::applyPresentationState() {
                     liveClipFrame.origin.x + (liveClipFrame.size.width - restingSize.width) * effectiveT;
                 double thumbY =
                     liveClipFrame.origin.y + (liveClipFrame.size.height - restingSize.height) * 0.5;
-                if (!isInteractivelyChanging_ && !valueSpring_.isAnimating() &&
-                    !pressScaleSpring_.isAnimating()) {
+                if (!isInteractivelyChanging_ && valueSpring_.isSettled(SpringTolerance::fine()) &&
+                    pressScaleSpring_.isSettled(SpringTolerance::fine())) {
                     thumbX = std::round(thumbX);
                     thumbY = std::round(thumbY);
                 }
@@ -839,8 +839,8 @@ bool SliderGlassVisualElement::advanceAnimations(double timestamp) {
     const double dt = animationTimestamp_ ? (timestamp - *animationTimestamp_) : 0.0;
     animationTimestamp_ = timestamp;
 
-    const bool valueMoving = dt > 0.0 ? valueSpring_.advance(dt) : valueSpring_.isAnimating();
-    const bool scaleMoving = dt > 0.0 ? pressScaleSpring_.advance(dt) : pressScaleSpring_.isAnimating();
+    const bool valueMoving = valueSpring_.advance(dt, SpringTolerance::fine());
+    const bool scaleMoving = pressScaleSpring_.advance(dt, SpringTolerance::fine());
 
     applyPresentationState();
 

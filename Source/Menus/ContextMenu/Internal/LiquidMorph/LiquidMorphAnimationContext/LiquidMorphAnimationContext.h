@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "Source/AnimationKit/LiquidMorphAnimation/MorphAnimationContext.h"
+#include "Source/Animation/Morph/LiquidMorphAnimation/MorphAnimationContext.h"
 #include <memory>
 #include <utility>
 #include <vector>
@@ -19,7 +19,7 @@ class MorphAnimationContainerView;
 class ReparentingView;
 
 // Coordinates the view a morph item displays and the container view it is placed into.
-class MorphableCoordinator final : public animationKit::MorphItemCoordinator {
+class MorphableCoordinator final : public morph::MorphItemCoordinator {
     public:
     MorphableCoordinator(
         std::weak_ptr<View> view,
@@ -45,7 +45,7 @@ class MorphableCoordinator final : public animationKit::MorphItemCoordinator {
     std::weak_ptr<View> overrideReparentingContainer_;
 };
 
-class LiquidMorphAnimationContext final : public animationKit::MorphAnimationContext {
+class LiquidMorphAnimationContext final : public morph::MorphAnimationContext {
     public:
     // Optional host container; when null (the default for menus), the morph container attaches to the
     // item's window.
@@ -59,12 +59,10 @@ class LiquidMorphAnimationContext final : public animationKit::MorphAnimationCon
 
     // When the container is not yet in a window, inserts it at index 0 sized to bounds without
     // animation in `clientContainerView_`, or else in the initial item's window.
-    void
-    configureMorphAnimationHierarchyIfNeeded(const animationKit::MorphItemCoordinator *initialItem) override;
+    void configureMorphAnimationHierarchyIfNeeded(const morph::MorphItemCoordinator *initialItem) override;
 
     // Installs and cross-fades reparenting portal views for the active morph items' containers.
-    void
-    configureReparentingView(const std::vector<const animationKit::MorphItemCoordinator *> &items) override;
+    void configureReparentingView(const std::vector<const morph::MorphItemCoordinator *> &items) override;
 
     // Removes the container and all reparenting views from their superviews and clears tracked state.
     void teardown() override;

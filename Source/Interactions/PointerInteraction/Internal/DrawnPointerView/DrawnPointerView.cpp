@@ -11,19 +11,8 @@ namespace uiui::detail {
 namespace {
 // A frame step longer than this is treated as a pause (the display link slept), not as elapsed time.
 constexpr double maximumStep = 1.0 / 30;
+constexpr SpringTolerance pointerTolerance{0.01, 0.1};
 } // namespace
-
-bool DrawnPointerView::Channel::advance(const Spring &spring, double delta) {
-    if (delta > 0) {
-        spring.update(value, velocity, target, delta);
-    }
-    if (std::abs(value - target) < 0.01 && std::abs(velocity) < 0.1) {
-        value = target;
-        velocity = 0;
-        return false;
-    }
-    return true;
-}
 
 DrawnPointerView::DrawnPointerView() {
     setUserInteractionEnabled(false);
@@ -40,28 +29,25 @@ void DrawnPointerView::setTarget(const Target &target) {
     const bool visible = target.mode != Mode::Hidden;
     if (visible) {
         // The first time the pointer shows, or after it was hidden, it appears at its place.
-        const bool appears = !placed_ || alpha_.value <= 0.01;
-        centerX_.target = target.center.x;
-        centerY_.target = target.center.y;
-        width_.target = target.size.width;
-        height_.target = target.size.height;
-        cornerRadius_.target = target.cornerRadius;
-        scale_.target = target.scale;
+        const bool appears = !placed_ || alpha_.value() <= 0.01;
+        centerX_.setTarget(target.center.x);
+        centerY_.setTarget(target.center.y);
+        width_.setTarget(target.size.width);
+        height_.setTarget(target.size.height);
+        cornerRadius_.setTarget(target.cornerRadius);
+        scale_.setTarget(target.scale);
         if (appears || target.geometryResponse <= 0) {
             for (auto *channel : {&centerX_, &centerY_, &width_, &height_, &cornerRadius_, &scale_}) {
-                channel->value = channel->target;
-                channel->velocity = 0;
+                channel->snap(channel->target());
             }
         }
         if (target.followsPointer) {
-            centerX_.value = target.center.x;
-            centerY_.value = target.center.y;
-            centerX_.velocity = 0;
-            centerY_.velocity = 0;
+            centerX_.snap(target.center.x);
+            centerY_.snap(target.center.y);
         }
         placed_ = true;
     }
-    alpha_.target = visible ? target.alpha : 0;
+    alpha_.setTarget(visible ? target.alpha : 0);
     setBackgroundColor(target.fill);
     apply();
     setNeedsAnimationUpdate();
@@ -78,9 +64,9 @@ bool DrawnPointerView::advanceAnimations(double timestamp) {
     const auto fade = Spring::fromResponse(std::max(target_.alphaResponse, 0.001), target_.alphaDampingRatio);
     bool running = false;
     for (auto *channel : {&centerX_, &centerY_, &width_, &height_, &cornerRadius_, &scale_}) {
-        running = channel->advance(geometry, delta) || running;
+        running = channel->advance(delta, geometry, pointerTolerance) || running;
     }
-    running = alpha_.advance(fade, delta) || running;
+    running = alpha_.advance(delta, fade, pointerTolerance) || running;
     apply();
     if (!running) {
         lastTimestamp_.reset();
@@ -89,14 +75,14 @@ bool DrawnPointerView::advanceAnimations(double timestamp) {
 }
 
 void DrawnPointerView::apply() {
-    const double width = std::max(width_.value, 0.0);
-    const double height = std::max(height_.value, 0.0);
+    const double width = std::max(width_.value(), 0.0);
+    const double height = std::max(height_.value(), 0.0);
     setBounds({0, 0, width, height});
-    setCenter({centerX_.value, centerY_.value});
-    layer()->setCornerRadius(std::clamp(cornerRadius_.value, 0.0, std::min(width, height) * 0.5));
-    const double scale = scale_.value;
+    setCenter({centerX_.value(), centerY_.value()});
+    layer()->setCornerRadius(std::clamp(cornerRadius_.value(), 0.0, std::min(width, height) * 0.5));
+    const double scale = scale_.value();
     setTransform(ipr::Transform3D::scale(scale, scale));
-    setAlpha(std::clamp(alpha_.value, 0.0, 1.0));
+    setAlpha(std::clamp(alpha_.value(), 0.0, 1.0));
 }
 
 } // namespace uiui::detail

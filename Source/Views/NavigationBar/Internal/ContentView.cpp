@@ -329,12 +329,12 @@ NavigationBarContentView::NavigationBarContentView(
     : bar_(std::move(bar)), items_(std::move(items)) {}
 
 namespace {
-ipr::Rect presentedFrame(const std::array<detail::animationKit::SpringAnimationState, 4> &frame) {
+ipr::Rect presentedFrame(const std::array<SpringState, 4> &frame) {
     return {
-        frame[0].presented(),
-        frame[1].presented(),
-        std::max(0.0, frame[2].presented()),
-        std::max(0.0, frame[3].presented())
+        frame[0].value(),
+        frame[1].value(),
+        std::max(0.0, frame[2].value()),
+        std::max(0.0, frame[3].value())
     };
 }
 } // namespace
@@ -346,10 +346,9 @@ bool NavigationBarContentView::advanceAnimations(double timestamp) {
         const double titleDelta =
             inlineTitleTimestamp_ < 0 ? 0 : std::max(0.0, timestamp - inlineTitleTimestamp_);
         inlineTitleTimestamp_ = timestamp;
-        // Settling: opacity as colorChannelFloat (0.01²), the blur radius and the offset within a pixel.
         const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
-        const double pixel = detail::animationKit::settling::scaledFloat(scale);
-        titlePending |= inlineTitleOpacity_.advance(titleDelta, 0.01 * 0.01);
+        const auto pixel = SpringTolerance::pixel(scale);
+        titlePending |= inlineTitleOpacity_.advance(titleDelta, SpringTolerance::colorChannel());
         titlePending |= inlineTitleOffset_.advance(titleDelta, pixel);
         titlePending |= inlineTitleBlurRadius_.advance(titleDelta, pixel);
         applyInlineTitleProgress();
@@ -407,15 +406,15 @@ std::pair<double, double> springParameters(double duration, double bounce) {
 
 void NavigationBarContentView::setInlineTitleHidden(bool hidden, std::optional<double> scrollVelocity) {
     const double opacity = hidden ? 0 : 1;
-    if (inlineTitleOpacity_.model() == opacity) {
+    if (inlineTitleOpacity_.target() == opacity) {
         return;
     }
     const double offset = hidden ? titleTransitionHiddenYOffset : 0;
     const double blurRadius = hidden ? titleTransitionBlurRadius : 0;
     if (!scrollVelocity) {
-        inlineTitleOpacity_.reset(opacity);
-        inlineTitleOffset_.reset(offset);
-        inlineTitleBlurRadius_.reset(blurRadius);
+        inlineTitleOpacity_.snap(opacity);
+        inlineTitleOffset_.snap(offset);
+        inlineTitleBlurRadius_.snap(blurRadius);
         applyInlineTitleProgress();
         return;
     }
@@ -429,21 +428,21 @@ void NavigationBarContentView::setInlineTitleHidden(bool hidden, std::optional<d
         inlineTitleShowSpring_ = springParameters(titleTransitionFastDuration * factor, bounce);
     }
     // Each change retargets a running animation, keeping its value and velocity.
-    inlineTitleOpacity_.setTarget(opacity, spring.first, spring.second);
-    inlineTitleOffset_.setTarget(offset, spring.first, spring.second);
-    inlineTitleBlurRadius_.setTarget(blurRadius, spring.first, spring.second);
+    inlineTitleOpacity_.retarget(opacity, spring.second, spring.first);
+    inlineTitleOffset_.retarget(offset, spring.second, spring.first);
+    inlineTitleBlurRadius_.retarget(blurRadius, spring.second, spring.first);
     inlineTitleTimestamp_ = -1;
     setNeedsAnimationUpdate();
 }
 
 void NavigationBarContentView::applyInlineTitleProgress() {
     const auto clipping = titleTransitionView();
-    clipping->setAlpha(std::clamp(inlineTitleOpacity_.presented(), 0.0, 1.0));
+    clipping->setAlpha(std::clamp(inlineTitleOpacity_.value(), 0.0, 1.0));
     auto bounds = clipping->bounds();
-    bounds.origin.y = -inlineTitleOffset_.presented();
+    bounds.origin.y = -inlineTitleOffset_.value();
     clipping->setBounds(bounds);
     // Clamp the presented blur radius at zero or above.
-    const double radius = inlineTitleBlurRadius_.presented(0.0);
+    const double radius = inlineTitleBlurRadius_.clampedValue(0.0);
     if (radius > 0) {
         if (!inlineTitleBlur_) {
             inlineTitleBlur_ = std::make_shared<ipr::BlurFilter>();
@@ -1136,9 +1135,9 @@ void NavigationBarContentView::updateHostedView(
     const bool sameView = wrapper.view.lock() == view;
     wrapper.view = view;
     if (!animated || !sameView) {
-        wrapper.alpha.reset(hosted ? 1 : 0);
+        wrapper.alpha.snap(hosted ? 1 : 0);
         for (size_t i = 0; i < values.size(); ++i) {
-            wrapper.frame[i].reset(values[i]);
+            wrapper.frame[i].snap(values[i]);
         }
         wrapper.hosted = hosted;
         return;
@@ -1147,16 +1146,16 @@ void NavigationBarContentView::updateHostedView(
     if (hosted && !wrapper.hosted) {
         // A new wrapper takes its model frame without animation and fades in from alpha 0.
         for (size_t i = 0; i < values.size(); ++i) {
-            wrapper.frame[i].reset(values[i]);
+            wrapper.frame[i].snap(values[i]);
         }
-        wrapper.alpha.reset(0);
-        wrapper.alpha.setTarget(1, dampingRatio, response);
+        wrapper.alpha.snap(0);
+        wrapper.alpha.retarget(1, response, dampingRatio);
     } else if (!hosted && wrapper.hosted) {
         // A removed wrapper keeps its frame and fades out.
-        wrapper.alpha.setTarget(0, dampingRatio, response);
+        wrapper.alpha.retarget(0, response, dampingRatio);
     } else if (hosted) {
         for (size_t i = 0; i < values.size(); ++i) {
-            wrapper.frame[i].setTarget(values[i], dampingRatio, response);
+            wrapper.frame[i].retarget(values[i], response, dampingRatio);
         }
     }
     wrapper.hosted = hosted;
@@ -1174,8 +1173,8 @@ std::optional<bool> NavigationBarContentView::advanceHostedView(HostedWrapper &w
     const double delta = wrapper.timestamp < 0 ? 0 : std::max(0.0, timestamp - wrapper.timestamp);
     wrapper.timestamp = timestamp;
     const double scale = traitCollection().displayScale > 0 ? traitCollection().displayScale : 1;
-    const double pixel = detail::animationKit::settling::scaledFloat(scale);
-    bool pending = wrapper.alpha.advance(delta, 0.01 * 0.01);
+    const auto pixel = SpringTolerance::pixel(scale);
+    bool pending = wrapper.alpha.advance(delta, SpringTolerance::colorChannel());
     for (auto &value : wrapper.frame) {
         pending |= value.advance(delta, pixel);
     }
@@ -1187,7 +1186,7 @@ std::optional<bool> NavigationBarContentView::advanceHostedView(HostedWrapper &w
 
 void NavigationBarContentView::applyHostedTitle() {
     // The wrapper of id 0 carries its alpha and frame; the title view fills it.
-    titleWrapperView_->setAlpha(std::clamp(hostedTitle_.alpha.presented(), 0.0, 1.0));
+    titleWrapperView_->setAlpha(std::clamp(hostedTitle_.alpha.value(), 0.0, 1.0));
     titleWrapperView_->setHidden(!hostedTitle_.hosted && !hostedTitle_.alpha.isRunning());
     const auto frame = presentedFrame(hostedTitle_.frame);
     titleWrapperView_->setFrame(frame);
@@ -1200,7 +1199,7 @@ void NavigationBarContentView::applyHostedInlineLargeTitle() {
     if (!inlineLargeTitleLabel_) {
         return;
     }
-    inlineLargeTitleLabel_->setAlpha(std::clamp(hostedInlineLargeTitle_.alpha.presented(), 0.0, 1.0));
+    inlineLargeTitleLabel_->setAlpha(std::clamp(hostedInlineLargeTitle_.alpha.value(), 0.0, 1.0));
     inlineLargeTitleLabel_->setHidden(
         !hostedInlineLargeTitle_.hosted && !hostedInlineLargeTitle_.alpha.isRunning()
     );
@@ -1213,7 +1212,7 @@ void NavigationBarContentView::applyHostedSubtitle(
     if (!label) {
         return;
     }
-    label->setAlpha(std::clamp(wrapper.alpha.presented(), 0.0, 1.0));
+    label->setAlpha(std::clamp(wrapper.alpha.value(), 0.0, 1.0));
     label->setHidden(!wrapper.hosted && !wrapper.alpha.isRunning());
     label->setFrame(presentedFrame(wrapper.frame));
 }

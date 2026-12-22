@@ -9,7 +9,7 @@
 #include "Scene/InterpolatedContent.h"
 #include "Source/Animation/ViewAnimation/InProcessAnimationHost.h"
 #include "Source/Animation/ViewAnimation/Internal/ViewAnimationState.h"
-#include "Source/AnimationKit/SpringAnimationState/SpringAnimationState.h"
+#include "UiUi/Animation/SpringState.h"
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -315,7 +315,7 @@ void transformsAndBacking() {
     require(view->transform() == rotation, "Exact transform endpoint");
 }
 
-void nativeSpringReferences() {
+void springAnimationBehaviors() {
     struct SpringCase {
         bool modern;
         double duration;
@@ -692,7 +692,6 @@ void animationsBeginWhenCommitted() {
 } // namespace
 
 void inProcessSpringsRetarget() {
-    using detail::animationKit::SpringAnimationState;
     auto view = std::make_shared<View>();
     view->setAlpha(0);
     int firstCompletions = 0;
@@ -709,27 +708,27 @@ void inProcessSpringsRetarget() {
             firstFinished = finished;
         }
     );
-    SpringAnimationState alpha(0);
-    alpha.setTarget(1, 1.0, 0.2);
-    SpringAnimationState x(0);
-    x.setTarget(100, 1.0, 0.2);
+    SpringState alpha(0.0);
+    alpha.retarget(1.0, 0.2, 1.0);
+    SpringState x(0.0);
+    x.retarget(100.0, 0.2, 1.0);
     view->updateAnimations(0);
     view->updateAnimations(0.05);
-    alpha.advance(0.05, 0.01 * 0.01);
-    x.advance(0.05, 1);
-    near(view->alpha(), alpha.presented(), "An in-process spring follows AnimationKit's closed form", 1e-9);
-    near(view->center().x, x.presented(), "Each property springs on its own", 1e-9);
+    alpha.advance(0.05, SpringTolerance::colorChannel());
+    x.advance(0.05, SpringTolerance::pixel(1.0));
+    near(view->alpha(), alpha.value(), "An in-process spring follows closed-form spring dynamics", 1e-9);
+    near(view->center().x, x.value(), "Each property springs on its own", 1e-9);
     // Retarget alpha alone on another behavior: value and velocity carry over.
     detail::animateUsingSpringBehavior({0.8, 0.3}, false, [&] { view->setAlpha(0); });
-    alpha.setTarget(0, 0.8, 0.3);
+    alpha.retarget(0.0, 0.3, 0.8);
     view->updateAnimations(0.05);
     view->updateAnimations(0.1);
-    alpha.advance(0.05, 0.01 * 0.01);
-    x.advance(0.05, 1);
+    alpha.advance(0.05, SpringTolerance::colorChannel());
+    x.advance(0.05, SpringTolerance::pixel(1.0));
     near(
-        view->alpha(), std::clamp(alpha.presented(), 0.0, 1.0), "The retarget keeps value and velocity", 1e-9
+        view->alpha(), std::clamp(alpha.value(), 0.0, 1.0), "The retarget keeps value and velocity", 1e-9
     );
-    near(view->center().x, x.presented(), "The first animation's other property keeps springing", 1e-9);
+    near(view->center().x, x.value(), "The first animation's other property keeps springing", 1e-9);
     require(firstCompletions == 0, "The first animation completes when its remaining property settles");
     for (double time = 0.1; time < 3; time += 1.0 / 60) {
         view->updateAnimations(time);
@@ -850,7 +849,7 @@ int main() {
         repeatAndSpring();
         transformsAndBacking();
         scopesAndLifetime();
-        nativeSpringReferences();
+        springAnimationBehaviors();
         nestedScopesAndDestruction();
         layoutAndFrame();
         nestedScopesInheritDurationAndCurve();

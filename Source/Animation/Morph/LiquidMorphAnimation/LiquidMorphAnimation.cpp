@@ -3,7 +3,7 @@
 //  Copyright (c) 2026 ktiays. All rights reserved.
 //
 
-#include "Source/AnimationKit/LiquidMorphAnimation/LiquidMorphAnimation.h"
+#include "Source/Animation/Morph/LiquidMorphAnimation/LiquidMorphAnimation.h"
 #include "Scene/BlurFilter.h"
 #include "Scene/DisplacementMapFilter.h"
 #include "Scene/SDFElementLayer.h"
@@ -11,12 +11,10 @@
 #include <algorithm>
 #include <cmath>
 
-namespace uiui::detail::animationKit {
+namespace uiui::detail::morph {
 namespace {
-// Settling thresholds for blob animation channels: standard precision for positions, sizes, scales,
-// content size, progress, and kick; decomposed components are skipped within 0.001 of their model value.
-constexpr double standardFloat = 0.001 * 0.001;
 constexpr double componentEpsilon = 0.001;
+constexpr SpringTolerance lensingDisplacementTolerance{0.05, 0.5};
 
 double lerp(double a, double b, double t) {
     return a + (b - a) * t;
@@ -68,8 +66,6 @@ LiquidMorphAnimation::LiquidMorphAnimation(
 )
     : context_(std::move(context)), settings_(settings), lensing_(std::make_shared<ipr::Layer>()),
       portalContainer_(std::make_shared<ipr::Layer>()), lensingField_(std::make_shared<ipr::SDFLayer>()) {
-    // Lensing layer applying blur and displacement over the portal container of both blobs, driven by
-    // the lensing SDF field as the displacement map.
     lensing_->setName("UiUi.LiquidMorph.LensingLayer");
     portalContainer_->setName("UiUi.LiquidMorph.LensingPortalContainer");
     lensing_->addSublayer(portalContainer_);
@@ -85,7 +81,7 @@ LiquidMorphAnimation::LiquidMorphAnimation(
         lensingField_->addSublayer(element);
         lensingElements_.push_back(element);
     }
-    lensingField_->setEffect(lensingEffect(lensingHeight_.presented()));
+    lensingField_->setEffect(lensingEffect(lensingHeight_.value()));
     lensing_->addSublayer(lensingField_);
     lensingBlurFilter_ = std::make_shared<ipr::BlurFilter>();
     lensingDisplacement_ = std::make_shared<ipr::DisplacementMapFilter>();
@@ -121,8 +117,6 @@ std::array<LiquidMorphAnimation::State, 6> LiquidMorphAnimation::states() const 
     const double m = std::min(rS.size.width, rS.size.height);
     const double s = rP.size.height * 0.5 / std::max(W, H);
     const double quarter = settings_.collapsedSourceRatio;
-    // Q: a quarter of the way from the (unclamped) button centre to the menu's, inside the menu inset by m
-    // / 8.
     const auto menuCenter = rectCenter(rL);
     const double inset = m * quarter * 0.5;
     const ipr::Point q{
@@ -138,7 +132,6 @@ std::array<LiquidMorphAnimation::State, 6> LiquidMorphAnimation::states() const 
         ),
     };
     std::array<State, 6> result;
-    // The pivot item carries the glass group's view: the tracking derives the group's centre.
     result[static_cast<size_t>(StateName::Pivot)] = {
         StateName::Pivot,
         ItemKind::Pivot,
@@ -207,18 +200,18 @@ LiquidMorphAnimation::Write LiquidMorphAnimation::stepWrite(const SpringParamete
 }
 
 void LiquidMorphAnimation::write(
-    SpringAnimationState &channel, double value, const Write &how, double epsilon
+    SpringState &channel, double value, const Write &how, double epsilon
 ) const {
     // An equal write asks for no action; a decomposed component is skipped within its epsilon.
-    if (epsilon > 0 ? std::abs(channel.model() - value) <= epsilon : channel.model() == value) {
+    if (epsilon > 0 ? std::abs(channel.target() - value) <= epsilon : channel.target() == value) {
         return;
     }
     switch (how.kind) {
         case Write::Kind::Immediate:
-            channel.reset(value);
+            channel.snap(value);
             break;
         case Write::Kind::Animated:
-            channel.setTarget(value, how.dampingRatio, how.response);
+            channel.retarget(value, how.response, how.dampingRatio);
             break;
         case Write::Kind::RetargetOnly:
             channel.retargetKeepingSpring(value);
@@ -227,22 +220,22 @@ void LiquidMorphAnimation::write(
 }
 
 void LiquidMorphAnimation::setUp(Blob &blob, const State &target) {
-    blob.x.reset(target.center.x);
-    blob.y.reset(target.center.y);
-    blob.scaleX.reset(target.scale.x);
-    blob.scaleY.reset(target.scale.y);
-    blob.width.reset(target.size.width);
-    blob.height.reset(target.size.height);
-    blob.radius.reset(target.radius);
-    blob.kickAmount.reset(0);
-    blob.kickScale.reset(target.scale.y);
+    blob.x.snap(target.center.x);
+    blob.y.snap(target.center.y);
+    blob.scaleX.snap(target.scale.x);
+    blob.scaleY.snap(target.scale.y);
+    blob.width.snap(target.size.width);
+    blob.height.snap(target.size.height);
+    blob.radius.snap(target.radius);
+    blob.kickAmount.snap(0);
+    blob.kickScale.snap(target.scale.y);
     blob.viewSize = target.size;
     blob.destinations.clear();
     Destination destination;
     destination.kind = target.kind;
     destination.itemSize = target.itemSize;
     destination.radius = target.radius;
-    destination.progress.reset(1);
+    destination.progress.snap(1);
     blob.destinations.push_back(std::move(destination));
     blob.axis = MorphingAxis::None;
     blob.contentSizeChanged = false;
@@ -272,7 +265,7 @@ void LiquidMorphAnimation::layout(Blob &blob, const Write &how) {
     if (blob.contentSizeChanged) {
         blob.contentSizeChanged = false;
         if (blob.axis != MorphingAxis::None) {
-            blob.axis = morphAxis(top.itemSize, {blob.width.presented(), blob.height.presented()});
+            blob.axis = morphAxis(top.itemSize, {blob.width.value(), blob.height.value()});
         }
     }
     write(blob.radius, top.radius, how);
@@ -287,7 +280,6 @@ void LiquidMorphAnimation::animate(
     Blob &blob, const State &target, const Write &how, const std::optional<Write> &host
 ) {
     if (std::find(blob.items.begin(), blob.items.end(), target.kind) != blob.items.end()) {
-        // Refresh an existing destination item and re-layout immediately inside the host's animation block.
         for (auto &destination : blob.destinations) {
             if (destination.kind == target.kind) {
                 destination.itemSize = target.itemSize;
@@ -304,7 +296,6 @@ void LiquidMorphAnimation::animate(
     }
     blob.lastState = target;
     blob.lastWrite = how;
-    // The width block, then the height block.
     if (setViewSize(blob, {target.size.width, blob.viewSize.height}) || blob.needsLayout) {
         layout(blob, how);
     }
@@ -312,7 +303,7 @@ void LiquidMorphAnimation::animate(
         layout(blob, how);
     }
     if (blob.axis == MorphingAxis::None && !blob.destinations.empty()) {
-        blob.axis = morphAxis(target.itemSize, {blob.width.presented(), blob.height.presented()});
+        blob.axis = morphAxis(target.itemSize, {blob.width.value(), blob.height.value()});
     }
     auto found =
         std::find_if(blob.destinations.begin(), blob.destinations.end(), [&](const Destination &destination) {
@@ -333,8 +324,6 @@ void LiquidMorphAnimation::animate(
         blob.contentSizeChanged = true;
     }
     layout(blob, how);
-    // The position blocks and the transform block, decomposed; kickScale follows the item's vertical
-    // scale.
     write(blob.x, target.center.x, how, componentEpsilon);
     write(blob.y, target.center.y, how, componentEpsilon);
     write(blob.scaleX, target.scale.x, how, componentEpsilon);
@@ -343,7 +332,6 @@ void LiquidMorphAnimation::animate(
 }
 
 void LiquidMorphAnimation::track(Blob &blob) {
-    // A changed centre is written in a perform that only retargets; the unchanged component is skipped.
     if (!blob.lastState || !blob.lastState->trackedCenter) {
         return;
     }
@@ -392,7 +380,6 @@ void LiquidMorphAnimation::writeLensing(bool lensing) {
 }
 
 void LiquidMorphAnimation::writeUnion(bool smooth) {
-    // "Smooth on", then "Smooth off".
     const auto &s = settings_;
     write(
         unionRadius_,
@@ -454,23 +441,19 @@ void LiquidMorphAnimation::morph(
                      )
                    : std::nullopt;
     if (!wasRunning) {
-        // Fresh blobs take their first state without animation, and the lensing layers their
-        // initial values.
         setUp(menuBlob_, state(all, expanding ? StateName::Pivot : StateName::Menu));
         setUp(groupBlob_, state(all, expanding ? StateName::Source : StateName::Quarter));
-        lensingAmount_.reset(-0.001);
-        lensingBlur_.reset(0);
-        lensingHeight_.reset(20);
-        lensingScale_.reset(1);
-        unionRadius_.reset(0);
+        lensingAmount_.snap(-0.001);
+        lensingBlur_.snap(0);
+        lensingHeight_.snap(20);
+        lensingScale_.snap(1);
+        unionRadius_.snap(0);
     }
     if (restarts) {
-        // A new timeline replaces the running one: its pending steps never fire.
         time_ = 0;
         steps_.clear();
         if (expanding) {
             if (wasRunning) {
-                // Re-anchor existing blobs to the source state using the liquid morph source spring.
                 const auto source = stepWrite(s.liquidMorphSourceSpring);
                 configureHierarchy(ItemKind::Pivot);
                 animate(menuBlob_, state(all, StateName::Pivot), source, host);
@@ -500,7 +483,6 @@ void LiquidMorphAnimation::morph(
                 write(menuBlob_.kickAmount, 0, stepWrite(settings_.mainEjectSpring));
             });
         } else {
-            // "Fully expanded" and "Source" both on the absorb spring.
             const auto absorb = stepWrite(s.mainAbsorbSpring);
             configureHierarchy(ItemKind::Menu);
             animate(menuBlob_, state(all, StateName::Menu), absorb, host);
@@ -526,8 +508,6 @@ void LiquidMorphAnimation::morph(
         });
         schedule(expanding ? s.unionGrowDuration : s.unionShrinkDuration, [this] { writeUnion(false); });
     } else {
-        // New geometry in the same direction: each blob aims at its current state again with the
-        // spring it was last animated with; equal writes change nothing.
         if (menuBlob_.lastState) {
             configureHierarchy(menuBlob_.lastState->kind);
         }
@@ -548,20 +528,20 @@ void LiquidMorphAnimation::morph(
 }
 
 bool LiquidMorphAnimation::advanceBlob(Blob &blob, double delta) {
-    const double pixel = settling::scaledFloat(pointScale_);
+    const auto pixel = SpringTolerance::pixel(pointScale_);
+    const auto standard = SpringTolerance::standard();
     bool moving = false;
-    moving |= blob.x.advance(delta, standardFloat);
-    moving |= blob.y.advance(delta, standardFloat);
-    moving |= blob.scaleX.advance(delta, standardFloat);
-    moving |= blob.scaleY.advance(delta, standardFloat);
-    moving |= blob.width.advance(delta, standardFloat);
-    moving |= blob.height.advance(delta, standardFloat);
-    // Animatable corner radii settle at pixel precision.
+    moving |= blob.x.advance(delta, standard);
+    moving |= blob.y.advance(delta, standard);
+    moving |= blob.scaleX.advance(delta, standard);
+    moving |= blob.scaleY.advance(delta, standard);
+    moving |= blob.width.advance(delta, standard);
+    moving |= blob.height.advance(delta, standard);
     moving |= blob.radius.advance(delta, pixel);
-    moving |= blob.kickAmount.advance(delta, standardFloat);
-    moving |= blob.kickScale.advance(delta, standardFloat);
+    moving |= blob.kickAmount.advance(delta, standard);
+    moving |= blob.kickScale.advance(delta, standard);
     for (auto &destination : blob.destinations) {
-        moving |= destination.progress.advance(delta, standardFloat);
+        moving |= destination.progress.advance(delta, standard);
     }
     return moving;
 }
@@ -574,12 +554,11 @@ bool LiquidMorphAnimation::advance(double delta) {
     if (delta > 0) {
         moving |= advanceBlob(menuBlob_, delta);
         moving |= advanceBlob(groupBlob_, delta);
-        // The lensing channels settle within their value types' thresholds.
-        const double pixel = settling::scaledFloat(pointScale_);
-        moving |= lensingAmount_.advance(delta, settling::coarseFloat);
-        moving |= lensingHeight_.advance(delta, settling::coarseFloat);
+        const auto pixel = SpringTolerance::pixel(pointScale_);
+        moving |= lensingAmount_.advance(delta, lensingDisplacementTolerance);
+        moving |= lensingHeight_.advance(delta, lensingDisplacementTolerance);
         moving |= lensingBlur_.advance(delta, pixel);
-        moving |= lensingScale_.advance(delta, settling::transformScale);
+        moving |= lensingScale_.advance(delta, SpringTolerance::standard());
         moving |= unionRadius_.advance(delta, pixel);
         time_ += delta;
     } else {
@@ -605,8 +584,6 @@ bool LiquidMorphAnimation::advance(double delta) {
             }
         }
     }
-    // A delayed step fires from the timeline's timer and takes effect at the next frame; the frame
-    // it fired in advanced under the previous targets.
     while (!steps_.empty() && steps_.front().time <= time_ + 1e-12) {
         auto action = std::move(steps_.front().action);
         steps_.erase(steps_.begin());
@@ -622,23 +599,20 @@ bool LiquidMorphAnimation::advance(double delta) {
 double LiquidMorphAnimation::progress() const {
     for (const auto &destination : menuBlob_.destinations) {
         if (destination.kind == ItemKind::Menu) {
-            return destination.progress.presented();
+            return destination.progress.value();
         }
     }
     return 0;
 }
 
 MorphShape LiquidMorphAnimation::shape(const Blob &blob) const {
-    // The glass shape is the content layers inside the view: the content size from the contentWidth /
-    // contentHeight properties, the radius clamped to half its shorter side, scaled by the view and moved
-    // by the kick.
-    const double w = blob.width.presented();
-    const double h = blob.height.presented();
-    const double sx = blob.scaleX.presented();
-    const double sy = blob.scaleY.presented();
-    const double kick = blob.kickScale.presented() * blob.kickAmount.presented();
-    const ipr::Point center{blob.x.presented(), blob.y.presented() + kick};
-    const double radius = clampValue(blob.radius.presented(), 0, std::min(w / 2, h / 2));
+    const double w = blob.width.value();
+    const double h = blob.height.value();
+    const double sx = blob.scaleX.value();
+    const double sy = blob.scaleY.value();
+    const double kick = blob.kickScale.value() * blob.kickAmount.value();
+    const ipr::Point center{blob.x.value(), blob.y.value() + kick};
+    const double radius = clampValue(blob.radius.value(), 0, std::min(w / 2, h / 2));
     return {centeredRect(center, {w * sx, h * sy}), radius * std::min(sx, sy)};
 }
 
@@ -673,14 +647,14 @@ void LiquidMorphAnimation::updateLayers() {
                 {static_cast<int>(destination.kind),
                  content(destination.kind),
                  destination.itemSize,
-                 destination.progress.presented()}
+                 destination.progress.value()}
             );
         }
-        const double kick = blob->kickScale.presented() * blob->kickAmount.presented();
+        const double kick = blob->kickScale.value() * blob->kickAmount.value();
         blob->layer.update(
-            {blob->width.presented(), blob->height.presented()},
-            {blob->x.presented(), blob->y.presented() + kick},
-            {blob->scaleX.presented(), blob->scaleY.presented()},
+            {blob->width.value(), blob->height.value()},
+            {blob->x.value(), blob->y.value() + kick},
+            {blob->scaleX.value(), blob->scaleY.value()},
             blob->axis,
             destinations,
             s.crossfadeBlur
@@ -688,19 +662,17 @@ void LiquidMorphAnimation::updateLayers() {
     }
     const auto expanded = shape(menuBlob_);
     const auto collapsed = shape(groupBlob_);
-    // The lensing portal container's scale, about the expanded blob.
     const auto center = rectCenter(expanded.rect);
-    const double scale = lensingScale_.presented();
+    const double scale = lensingScale_.value();
     ipr::Transform3D transform;
     transform.m11 = scale;
     transform.m22 = scale;
     transform.m41 = (1 - scale) * (center.x - containerSize_.width / 2);
     transform.m42 = (1 - scale) * (center.y - containerSize_.height / 2);
     portalContainer_->setTransform(transform);
-    // Clamp the presented blur radius at zero or above.
-    lensingBlurFilter_->setRadius(lensingBlur_.presented(0.0));
-    lensingDisplacement_->setAmount(lensingAmount_.presented());
-    lensingField_->setEffect(lensingEffect(lensingHeight_.presented()));
+    lensingBlurFilter_->setRadius(lensingBlur_.clampedValue(0.0));
+    lensingDisplacement_->setAmount(lensingAmount_.value());
+    lensingField_->setEffect(lensingEffect(lensingHeight_.value()));
     lensingField_->setFrame({0, 0, containerSize_.width, containerSize_.height});
     lensingField_->setGaussianRadius(unionGaussianRadius());
     const std::array<MorphShape, 2> elements{expanded, collapsed};
@@ -712,9 +684,8 @@ void LiquidMorphAnimation::updateLayers() {
 void LiquidMorphAnimation::finish() {
     running_ = false;
     steps_.clear();
-    // Remove the morph views once the presentation settles.
     lensing_->setCompositesInParent(false);
     menuBlob_.layer.clearContents();
     groupBlob_.layer.clearContents();
 }
-} // namespace uiui::detail::animationKit
+} // namespace uiui::detail::morph

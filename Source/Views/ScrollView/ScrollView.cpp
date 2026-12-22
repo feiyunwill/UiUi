@@ -4,6 +4,7 @@
 //
 
 #include "UiUi/Views/ScrollView/ScrollView.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Feedback/ClickFeedbackGenerator/ClickFeedbackGenerator.h"
 #include "UiUi/Application/WindowScene.h"
 #include "UiUi/Application/Window.h"
@@ -59,42 +60,10 @@ constexpr double indicatorFlashDuration = 0.5;
 constexpr double knobPressDuration = 0.1;
 constexpr double knobDelayedPressDuration = 0.25;
 
+constexpr double scrollToTopSpringResponse = 0.575;
+
 EdgeInsets add(EdgeInsets a, EdgeInsets b) {
     return {a.top + b.top, a.left + b.left, a.bottom + b.bottom, a.right + b.right};
-}
-
-// Evaluates a cubic Bezier timing curve with control points (x1, y1) and (x2, y2) at x = fraction.
-double timingFunction(double x1, double y1, double x2, double y2, double fraction) {
-    fraction = std::clamp(fraction, 0.0, 1.0);
-    const auto bezier = [](double a, double b, double t) {
-        const double inverse = 1 - t;
-        return 3 * inverse * inverse * t * a + 3 * inverse * t * t * b + t * t * t;
-    };
-    double low = 0;
-    double high = 1;
-    for (int i = 0; i < 48; ++i) {
-        const double t = (low + high) * 0.5;
-        if (bezier(x1, x2, t) < fraction) {
-            low = t;
-        } else {
-            high = t;
-        }
-    }
-    return bezier(y1, y2, (low + high) * 0.5);
-}
-
-// Scroll-to-top deceleration animation: a critically damped spring of response 0.6 over 1.6 seconds,
-// sampled along the cubic Bezier timing curve (0, 0.2, 1, 1).
-constexpr double smoothDecelerationDuration = 1.6;
-
-double smoothDecelerationProgress(double elapsed) {
-    static const auto spring = Spring::fromResponse(0.6, 1);
-    if (elapsed >= smoothDecelerationDuration) {
-        return 1;
-    }
-    const double time =
-        timingFunction(0, 0.2, 1, 1, elapsed / smoothDecelerationDuration) * smoothDecelerationDuration;
-    return spring.value(1, time);
 }
 
 double distanceToRect(ipr::Point point, ipr::Rect rect) {
@@ -173,6 +142,8 @@ struct ScrollView::Storage {
     bool geometryChanged_ = false;
     ipr::Point animationOrigin_;
     ipr::Point target_;
+    SpringState scrollToTopX_{0.0, Spring::fromResponse(scrollToTopSpringResponse, 1.0)};
+    SpringState scrollToTopY_{0.0, Spring::fromResponse(scrollToTopSpringResponse, 1.0)};
     std::optional<double> timestamp_;
     double animationElapsed_ = 0;
     // Active content-offset animation duration and whether it originated from a discrete scroll step.
@@ -622,6 +593,10 @@ void ScrollView::setBounds(ipr::Rect rect) {
         if (s.animating_) {
             shift(s.animationOrigin_);
             shift(s.target_);
+            if (s.scrollingToTop_) {
+                s.scrollToTopX_.shiftTarget(s.target_.x);
+                s.scrollToTopY_.shiftTarget(s.target_.y);
+            }
         } else if (s.paging_) {
             shift(s.target_);
         } else {
@@ -1862,18 +1837,6 @@ ScrollView::rubberBandContentOffsetForOffset(ipr::Point offset, bool &outsideX, 
     };
 }
 
-double ScrollView::pagingSpringPull() const {
-    const double width = std::min(bounds().size.width, 1024.0);
-    const double fraction = (width - 320.0) / (1024.0 - 320.0);
-    return std::lerp(0.0003, 0.00017, fraction);
-}
-
-double ScrollView::pagingFriction() const {
-    const double width = std::min(bounds().size.width, 1024.0);
-    const double fraction = (width - 320.0) / (1024.0 - 320.0);
-    return std::lerp(0.97, 0.977, fraction);
-}
-
 ScrollView::PagingRange ScrollView::pagingRange() const {
     const auto inset = adjustedContentInset();
     const auto size = bounds().size;
@@ -1990,13 +1953,7 @@ void ScrollView::endPanNormal(double timestamp) {
         std::max(low.y, detail::roundToPixel(inset.bottom_ + s.contentSize_.height, scale) - viewport.height)
     };
     const bool outside = clamp(offset, low, high) != offset;
-    // If release occurs between 0.8 and 2.4 maximum-rate frames after the last drag update, advance the
-    // deceleration immediately by one frame. Both timestamps use scene media time when available.
     const double now = mediaTime(timestamp);
-    const auto scene = window() ? window()->windowScene() : nullptr;
-    const double frameDuration = 1.0 / (scene ? scene->maximumFramesPerSecond() : 60);
-    const double sinceUpdate = now - s.lastUpdateTime_;
-    const bool advancesAtRelease = sinceUpdate > frameDuration * 0.8 && sinceUpdate < frameDuration * 0.8 * 3;
     // Anchor deceleration starting offset and timestamp at the current position.
     s.lastUpdateOffset_ = offset;
     s.lastUpdateTime_ = now;
@@ -2095,11 +2052,11 @@ void ScrollView::endPanNormal(double timestamp) {
         scheduleScrollIndicatorHiding(indicatorHideDelay, indicatorHideDuration);
         return;
     }
-    startTimer(true);
-    if (advancesAtRelease && s.decelerating_ && revision == s.revision_) {
-        s.timestamp_ = now - frameDuration;
-        smoothScrollSync(now);
+    if (outside && s.bounces_ && !s.paging_) {
+        s.velocity_.x = detail::bounceReleaseVelocityForOffset(offset.x, s.velocity_.x, low.x, high.x);
+        s.velocity_.y = detail::bounceReleaseVelocityForOffset(offset.y, s.velocity_.y, low.y, high.y);
     }
+    startTimer(true);
 }
 
 double ScrollView::mediaTime(double eventTime) const {
@@ -2167,10 +2124,9 @@ bool ScrollView::scrollViewWillEndDragging(bool willDecelerate) {
     // After the delegate an axis already at its target stops. When the delegate changed the target, a
     // paging axis takes the page nearest it; any other axis whose target lies in the range decelerates to
     // it: short of the proposed target by a faster decay (at most 0.999), beyond it or behind the release
-    // by a new velocity at the normal decay, or at 0.985 when that velocity would be under 0.25 points per
-    // millisecond. When both axes decelerate to a target, the one with the faster decay takes the other's,
-    // so the content travels nearly straight toward the target. The view decelerates when the target
-    // differs from the offset.
+    // by a new velocity at the normal decay. When both axes decelerate to a target, the one with the faster
+    // decay takes the other's, so the content travels nearly straight toward the target. The view
+    // decelerates when the target differs from the offset.
     constexpr double epsilon = std::numeric_limits<float>::epsilon();
     const bool unchanged =
         std::abs(target.x - proposed.x) < epsilon && std::abs(target.y - proposed.y) < epsilon;
@@ -2247,11 +2203,8 @@ bool ScrollView::scrollViewWillEndDragging(bool willDecelerate) {
             // Protective lower bound: a decay that underflows would never reach the target.
             rate = std::clamp(std::exp(-(speed - end) / length), 0.001, 0.999);
         } else {
-            speed = end - length * std::log(rate);
-            if (std::abs(speed) < 0.25) {
-                rate = 0.985;
-                speed = end - length * std::log(rate);
-            }
+            const double targetEnd = length < 0 ? -0.01 : 0.01;
+            speed = targetEnd - length * std::log(rate);
         }
         return true;
     };
@@ -2296,22 +2249,31 @@ bool ScrollView::advanceAnimations(double timestamp) {
     const double elapsed = timestamp - *s.timestamp_;
     s.timestamp_ = timestamp;
     const auto revision = s.revision_;
-    s.animationElapsed_ += elapsed;
     const bool toTop = s.scrollingToTop_;
-    const double t = toTop ? std::min(1.0, s.animationElapsed_ / smoothDecelerationDuration)
-                           : std::clamp(s.animationElapsed_ / s.animationDuration_, 0.0, 1.0);
-    const double progress = toTop ? smoothDecelerationProgress(s.animationElapsed_)
-                                  : ViewAnimation::progress(AnimationCurve::EaseInOut, t);
-    const auto offset = ipr::Point{
-        s.animationOrigin_.x + (s.target_.x - s.animationOrigin_.x) * progress,
-        s.animationOrigin_.y + (s.target_.y - s.animationOrigin_.y) * progress
-    };
-    if (t == 1) {
+    ipr::Point offset;
+    bool finished = false;
+    if (toTop) {
+        const auto tolerance = SpringTolerance::pixel(pixelScale());
+        const bool movingX = s.scrollToTopX_.advance(elapsed, tolerance);
+        const bool movingY = s.scrollToTopY_.advance(elapsed, tolerance);
+        finished = !movingX && !movingY;
+        offset = {s.scrollToTopX_.value(), s.scrollToTopY_.value()};
+    } else {
+        s.animationElapsed_ += elapsed;
+        const double t = std::clamp(s.animationElapsed_ / s.animationDuration_, 0.0, 1.0);
+        const double progress = ViewAnimation::progress(AnimationCurve::EaseInOut, t);
+        offset = {
+            s.animationOrigin_.x + (s.target_.x - s.animationOrigin_.x) * progress,
+            s.animationOrigin_.y + (s.target_.y - s.animationOrigin_.y) * progress
+        };
+        finished = t == 1.0;
+    }
+    if (finished) {
         s.animating_ = false;
     }
     s.skipsStartOffsetAdjustment_ = true;
     applyContentOffset(offset);
-    if (revision == s.revision_ && t == 1) {
+    if (revision == s.revision_ && finished) {
         // The indicators hide, and a scroll to the top tells scrollViewDidScrollToTop instead.
         if (toTop) {
             s.scrollingToTop_ = false;
@@ -2357,8 +2319,6 @@ void ScrollView::smoothScrollSync(double updateTime) {
             s.target_,
             s.pagingDirectionX_,
             s.pagingDirectionY_,
-            pagingSpringPull(),
-            pagingFriction(),
             scale > 0 ? scale : 1
         );
         if (!s.bounces_) {
@@ -2639,6 +2599,12 @@ bool ScrollView::scrollToTopIfPossible(bool animated) {
     setContentOffset(target, animated);
     if (animated && s.animating_) {
         s.scrollingToTop_ = true;
+        s.scrollToTopX_.snap(s.animationOrigin_.x);
+        s.scrollToTopX_.setVelocity((target.x - s.animationOrigin_.x) * 10.0);
+        s.scrollToTopX_.setTarget(target.x);
+        s.scrollToTopY_.snap(s.animationOrigin_.y);
+        s.scrollToTopY_.setVelocity((target.y - s.animationOrigin_.y) * 10.0);
+        s.scrollToTopY_.setTarget(target.y);
         revealScrollIndicators();
     }
     return true;

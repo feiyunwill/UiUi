@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "Source/Views/NavigationBar/Internal/ButtonTransition.h"
+#include "UiUi/Animation/SpringState.h"
 #include "Scene/Layer.h"
 #include <algorithm>
 #include <cmath>
@@ -55,19 +55,17 @@ class TranslationKick {
         bool pending = elapsed_ < returnDelay;
         const auto run = [&](double from, double to, const Spring &spring, ipr::Point target) {
             const double step = std::max(0.0, std::min(elapsed_, to) - std::max(previous, from));
-            x_.target = target.x;
-            y_.target = target.y;
+            x_.setTarget(target.x);
+            y_.setTarget(target.y);
             if (step > 0) {
-                x_.advance(spring, step);
-                y_.advance(spring, step);
+                x_.advance(step, spring, SpringTolerance::precise());
+                y_.advance(step, spring, SpringTolerance::precise());
             }
         };
         run(offsetDelay, returnDelay, offsetSpring, distance);
         if (elapsed_ >= returnDelay) {
             run(returnDelay, elapsed_, returnSpring, {});
-            const bool xMoving = std::abs(x_.value) >= 0.0001 || std::abs(x_.velocity) >= 0.001;
-            const bool yMoving = std::abs(y_.value) >= 0.0001 || std::abs(y_.velocity) >= 0.001;
-            pending = xMoving || yMoving;
+            pending = !x_.isSettled(SpringTolerance::precise()) || !y_.isSettled(SpringTolerance::precise());
         }
         if (!pending) {
             reset();
@@ -77,7 +75,7 @@ class TranslationKick {
 
     // The KickEffect's translation.
     ipr::Point translation() const {
-        return {x_.value, y_.value};
+        return {x_.value(), y_.value()};
     }
 
     bool isActive() const {
@@ -90,8 +88,8 @@ class TranslationKick {
     static constexpr double kickFactor = 6;
 
     std::vector<ipr::Point> offsets_;
-    SpringValue x_;
-    SpringValue y_;
+    SpringState x_;
+    SpringState y_;
     double elapsed_ = 0;
     bool active_ = false;
 };

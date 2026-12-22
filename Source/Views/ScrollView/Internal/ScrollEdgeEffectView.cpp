@@ -295,38 +295,33 @@ void ScrollEdgeEffectView::setShown(bool shown, bool animated) {
     // As a view's alpha: writing the value it already has changes nothing, even without animation, so
     // a running fade continues; a new value without animation replaces it at once.
     const double target = shown ? 1 : 0;
-    if (target == visibilityTarget_) {
+    if (target == visibility_.target()) {
         return;
     }
-    visibilityTarget_ = target;
     if (!animated) {
-        visibility_ = target;
-        visibilityVelocity_ = 0;
+        visibility_.snap(target);
         visibilityTimestamp_ = -1;
         View::performWithoutAnimation([&] { setAlpha(target); });
         return;
     }
     // Start a critically damped 0.35 s spring from the current presented alpha.
-    visibilityVelocity_ = 0;
+    visibility_.setVelocity(0.0);
+    visibility_.setTarget(target);
     visibilityTimestamp_ = -1;
     setNeedsAnimationUpdate();
 }
 
 bool ScrollEdgeEffectView::advanceAnimations(double timestamp) {
     bool pending = false;
-    if (visibility_ != visibilityTarget_ || visibilityVelocity_ != 0) {
-        static const Spring spring = Spring::fromResponse(0.35, 1.0);
+    if (visibility_.isRunning() || !visibility_.isSettled(SpringTolerance::standard())) {
         const double delta = visibilityTimestamp_ < 0 ? 0 : std::max(0.0, timestamp - visibilityTimestamp_);
         visibilityTimestamp_ = timestamp;
-        spring.update(visibility_, visibilityVelocity_, visibilityTarget_, delta);
-        if (std::abs(visibility_ - visibilityTarget_) < 0.001 && std::abs(visibilityVelocity_) < 0.01) {
-            visibility_ = visibilityTarget_;
-            visibilityVelocity_ = 0;
-            visibilityTimestamp_ = -1;
-        } else {
+        if (visibility_.advance(delta, SpringTolerance::standard())) {
             pending = true;
+        } else {
+            visibilityTimestamp_ = -1;
         }
-        View::performWithoutAnimation([&] { setAlpha(std::clamp(visibility_, 0.0, 1.0)); });
+        View::performWithoutAnimation([&] { setAlpha(std::clamp(visibility_.value(), 0.0, 1.0)); });
     }
     if (pocketHeight_.running || replayOpacity_.running) {
         const double delta = transitionTimestamp_ < 0 ? 0 : std::max(0.0, timestamp - transitionTimestamp_);

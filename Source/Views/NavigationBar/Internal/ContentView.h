@@ -5,11 +5,10 @@
 
 #pragma once
 
-#include "Source/AnimationKit/SpringAnimationState/SpringAnimationState.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Views/NavigationBar/NavigationBar.h"
 #include "UiUi/Views/Button/Button.h"
 #include <set>
-#include "Source/Views/NavigationBar/Internal/ButtonTransition.h"
 #include "Source/Views/NavigationBar/Internal/GlassItemID.h"
 #include "Scene/BlurFilter.h"
 #include <optional>
@@ -129,9 +128,9 @@ class NavigationBarContentView : public View {
     std::shared_ptr<View> titleClippingView_;
     std::shared_ptr<View> titleContentView_;
     // The title wrapper's opacity, drop below its shown position and blur radius.
-    detail::animationKit::SpringAnimationState inlineTitleOpacity_{1};
-    detail::animationKit::SpringAnimationState inlineTitleOffset_{0};
-    detail::animationKit::SpringAnimationState inlineTitleBlurRadius_{0};
+    SpringState inlineTitleOpacity_{1};
+    SpringState inlineTitleOffset_{0};
+    SpringState inlineTitleBlurRadius_{0};
     // The show spring the last hide stored (damping ratio, response); Spring(duration: 0.45) at rest.
     std::pair<double, double> inlineTitleShowSpring_{1, 0.45};
     double inlineTitleTimestamp_ = -1;
@@ -186,8 +185,8 @@ class NavigationBarContentView : public View {
     struct HostedWrapper {
         bool hosted = false;
         std::weak_ptr<View> view;
-        detail::animationKit::SpringAnimationState alpha{1};
-        std::array<detail::animationKit::SpringAnimationState, 4> frame;
+        SpringState alpha{1};
+        std::array<SpringState, 4> frame;
         double timestamp = -1;
     };
 

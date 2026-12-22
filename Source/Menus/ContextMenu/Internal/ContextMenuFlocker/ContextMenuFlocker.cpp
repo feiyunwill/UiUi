@@ -200,10 +200,10 @@ void ContextMenuFlocker::flock(bool animated) {
     if (tornDown_) {
         return;
     }
-    progressTarget_ = 1.0;
     if (!animated) {
-        progress_ = 1.0;
-        progressVelocity_ = 0;
+        progress_.snap(1.0);
+    } else {
+        progress_.retarget(1.0, flockerSpring);
     }
 }
 
@@ -211,11 +211,11 @@ void ContextMenuFlocker::unflock(bool animated) {
     if (tornDown_) {
         return;
     }
-    progressTarget_ = 0.0;
     if (!animated) {
-        progress_ = 0.0;
-        progressVelocity_ = 0;
+        progress_.snap(0.0);
         tearDown();
+    } else {
+        progress_.retarget(0.0, flockerSpring);
     }
 }
 
@@ -223,15 +223,7 @@ bool ContextMenuFlocker::advance(double delta) {
     if (tornDown_) {
         return false;
     }
-    if (delta > 0) {
-        flockerSpring.update(progress_, progressVelocity_, progressTarget_, delta);
-    }
-    if (std::abs(progress_ - progressTarget_) < 0.001 && std::abs(progressVelocity_) < 0.01) {
-        progress_ = progressTarget_;
-        progressVelocity_ = 0;
-        return false;
-    }
-    return true;
+    return progress_.advance(delta, flockerSpring, SpringTolerance::standard());
 }
 
 void ContextMenuFlocker::updateFlockLocation(
@@ -240,7 +232,7 @@ void ContextMenuFlocker::updateFlockLocation(
     if (tornDown_) {
         return;
     }
-    const double p = progress_;
+    const double p = progress_.value();
     const double clampedP = std::clamp(p, 0.0, 1.0);
     const double countFactor = std::clamp(static_cast<double>(items_.size()) / 5.0, 0.0, 1.0);
     const double targetShadow =
@@ -250,7 +242,7 @@ void ContextMenuFlocker::updateFlockLocation(
         if (!item.platter) {
             continue;
         }
-        const auto originCenter = progressTarget_ < 0.5 ? rectCenter(item.sourceFrame) : item.startCenter;
+        const auto originCenter = progress_.target() < 0.5 ? rectCenter(item.sourceFrame) : item.startCenter;
         const ipr::Point targetCenter{
             primaryCenter.x + item.stackOffset.x, primaryCenter.y + item.stackOffset.y
         };

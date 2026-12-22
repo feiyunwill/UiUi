@@ -7,14 +7,13 @@
 #include "Source/Views/NavigationBar/Internal/ContentView.h"
 #include "Source/Views/NavigationBar/Internal/PlatterContainerView.h"
 #include "Source/Views/NavigationBar/Internal/PlatformGlassInteractionView.h"
-#include "Source/Views/NavigationBar/Internal/ButtonTransition.h"
 #include "Source/Views/NavigationBar/Internal/ScalePulse.h"
 #include "Source/Views/NavigationBar/Internal/TranslationKick.h"
-#include "Source/Views/NavigationBar/Internal/FluidSpringProgress.h"
 #include "Source/Views/NavigationBar/Internal/GlassContainerResolver.h"
 #include "Source/Views/NavigationBar/Internal/GlassItemID.h"
 #include "Source/Views/NavigationBar/Internal/ItemButton.h"
 #include "Source/Menus/ContextMenu/Internal/ContextMenuView.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Application/Window.h"
 #include <set>
 #include <algorithm>
@@ -38,21 +37,18 @@ void barsSetAccessibilityLimits(View &view) {
 } // namespace
 
 struct NavigationBar::ButtonAnimation {
-    using SpringValue = detail::navigationBar::SpringValue;
     using GlassItemID = detail::navigationBar::GlassItemID;
 
     // One bar item's glass element, keyed by its element ID. Its box keeps the item's own size and springs
     // between frames; its content sits top-leading at the box's origin.
     struct ItemEntry {
-        std::array<SpringValue, 2> origin;
+        std::array<SpringState, 2> origin;
         ipr::Size size;
         // Match appearance progress: 0 shown, 1 hidden. Opacity (1 - amount) and blur (10 * amount)
         // animate together on a single spring.
-        SpringValue appearance;
+        SpringState appearance;
         unsigned section = 0;
         detail::navigationBar::GlassUnionID unionID;
-        // Whether the item appears or disappears inside a persisting glass entry rather than with its whole
-        // entry. UiUi keys platters by position.
         bool itemLevel = false;
         bool removed = false;
         double scheduledDelay = 0;
@@ -60,22 +56,16 @@ struct NavigationBar::ButtonAnimation {
     };
 
     struct Platter {
-        std::array<SpringValue, 4> frame;
-        SpringValue opacity;
+        std::array<SpringState, 4> frame;
+        SpringState opacity;
         detail::navigationBar::ScalePulse pulse;
-        // Unit anchor point about which the scale pulse transforms.
         ipr::Point pulseAnchor{0.5, 0.5};
         detail::navigationBar::TranslationKick kick;
-        // Whether the platter appears out of, or disappears into, a neighboring platter rather than
-        // materializing in place.
         bool matched = false;
-        // Whether the platter appears or disappears on its own; its items then take its opacity.
         bool transitioning = false;
-        // Time remaining before the platter starts moving, and whether it then uses the scheduled spring.
         double scheduledDelay = 0;
         bool scheduled = false;
-        // How far an interactive transition moved the platter's center from its items' layout.
-        SpringValue stretch;
+        SpringState stretch;
         std::set<GlassItemID> contents;
     };
 
@@ -83,7 +73,7 @@ struct NavigationBar::ButtonAnimation {
     std::map<unsigned, Platter> platters;
     std::map<GlassItemID, ItemEntry> items;
     // Tracks completion of the container's latest animated update; removed platters remain until it settles.
-    detail::navigationBar::FluidSpringProgress transaction;
+    SpringState transaction{1.0};
     std::shared_ptr<NavigationBarContentView> selected;
     bool animated = false;
     bool interactive = false;
@@ -307,11 +297,10 @@ bool NavigationBar::advanceAnimations(double timestamp) {
     state.timestamp = timestamp;
     const double duration = state.interactive ? 0.2 : 0.416;
     const Spring geometry(duration, state.interactive ? 0 : 0.25);
-    // A scheduled element starts when its timer fires in a transaction with Animation.default and no
-    // toolbar override, which GlassContainerResolvedTransaction.updateValue resolves to
-    // TransitionSettings' default spring, 0.5 s with a 0.3 bounce.
+    // Scheduled delayed elements animate with the default 0.5 s / 0.3 bounce transition spring.
     const Spring scheduledSpring(0.5, 0.3);
-    bool pending = state.transaction.advance(delta);
+    constexpr SpringTolerance transactionTolerance{0.01, 0.05};
+    bool pending = state.transaction.advance(delta, transactionTolerance);
     bool scheduling = false;
     // The step an element advances by this frame: nothing while its scheduled delay runs, then the
     // remainder of the frame on the scheduled animation, which restarts the container's transaction.
@@ -327,10 +316,9 @@ bool NavigationBar::advanceAnimations(double timestamp) {
         const double step = -scheduledDelay;
         scheduledDelay = 0;
         scheduled = true;
-        state.transaction = detail::navigationBar::FluidSpringProgress(
-            scheduledSpring.response(), scheduledSpring.dampingRatio()
-        );
-        state.transaction.advance(step);
+        state.transaction.snap(0.0);
+        state.transaction.retarget(1.0, scheduledSpring);
+        state.transaction.advance(step, transactionTolerance);
         return step;
     };
     for (auto &[key, animation] : state.platters) {
@@ -338,14 +326,15 @@ bool NavigationBar::advanceAnimations(double timestamp) {
         const Spring &spring = animation.scheduled ? scheduledSpring : geometry;
         if (step > 0) {
             for (auto &value : animation.frame) {
-                pending |= value.advance(spring, step);
+                pending |= value.advance(step, spring, SpringTolerance::precise());
             }
-            pending |= animation.opacity.advance(spring, step);
+            pending |= animation.opacity.advance(step, spring, SpringTolerance::precise());
         }
         pending |= animation.pulse.advance(delta);
         pending |= animation.kick.advance(delta);
-        pending |= animation.stretch.advance(geometry, delta);
-        if (animation.opacity.target == 1 && animation.opacity.value == 1 && animation.scheduledDelay <= 0) {
+        pending |= animation.stretch.advance(delta, geometry, SpringTolerance::precise());
+        if (animation.opacity.target() == 1 && animation.opacity.value() == 1 &&
+            animation.scheduledDelay <= 0) {
             animation.transitioning = false;
             animation.scheduled = false;
         }
@@ -355,9 +344,9 @@ bool NavigationBar::advanceAnimations(double timestamp) {
         const Spring &spring = entry.scheduled ? scheduledSpring : geometry;
         if (step > 0) {
             for (auto &value : entry.origin) {
-                pending |= value.advance(spring, step);
+                pending |= value.advance(step, spring, SpringTolerance::precise());
             }
-            pending |= entry.appearance.advance(spring, step);
+            pending |= entry.appearance.advance(step, spring, SpringTolerance::precise());
         }
     }
     pending |= scheduling;
@@ -383,7 +372,7 @@ bool NavigationBar::advanceAnimations(double timestamp) {
     for (auto it = state.platters.begin(); it != state.platters.end();) {
         auto &animation = it->second;
         auto platter = platters_.at(it->first);
-        if (animation.opacity.target == 0 && settled) {
+        if (animation.opacity.target() == 0 && settled) {
             for (const auto &content : state.contents) {
                 if (const auto group = content->platterContentView(it->first);
                     group && group->superview() == platter) {
@@ -395,14 +384,14 @@ bool NavigationBar::advanceAnimations(double timestamp) {
             it = state.platters.erase(it);
         } else {
             const ipr::Size size{
-                std::max(0.0, animation.frame[2].value), std::max(0.0, animation.frame[3].value)
+                std::max(0.0, animation.frame[2].value()), std::max(0.0, animation.frame[3].value())
             };
             platter->setBounds({0, 0, size.width, size.height});
             platter->setCenter(
-                {animation.frame[0].value + size.width / 2, animation.frame[1].value + size.height / 2}
+                {animation.frame[0].value() + size.width / 2, animation.frame[1].value() + size.height / 2}
             );
-            platter->setAlpha(std::clamp(animation.opacity.value, 0.0, 1.0));
-            const auto appearance = appearanceScale(animation.opacity.value, size.width, animation.matched);
+            platter->setAlpha(std::clamp(animation.opacity.value(), 0.0, 1.0));
+            const auto appearance = appearanceScale(animation.opacity.value(), size.width, animation.matched);
             platter->setTransform(platterTransform(
                 animation.pulse, animation.pulseAnchor, size, appearance, animation.kick.translation()
             ));
@@ -520,12 +509,12 @@ void NavigationBar::layoutPlatters() {
     // pulses, kicks, and delays. Platters keep identity by position and items by element ID.
     std::map<unsigned, ipr::Rect> previous;
     for (const auto &[key, animation] : state.platters) {
-        if (animation.opacity.target == 1) {
+        if (animation.opacity.target() == 1) {
             previous[key] = {
-                animation.frame[0].target,
-                animation.frame[1].target,
-                animation.frame[2].target,
-                animation.frame[3].target
+                animation.frame[0].target(),
+                animation.frame[1].target(),
+                animation.frame[2].target(),
+                animation.frame[3].target()
             };
         }
     }
@@ -565,7 +554,7 @@ void NavigationBar::layoutPlatters() {
     for (const auto &[id, entry] : state.items) {
         if (!entry.removed) {
             previousItems[id] = {
-                entry.origin[0].target, entry.origin[1].target, entry.size.width, entry.size.height
+                entry.origin[0].target(), entry.origin[1].target(), entry.size.width, entry.size.height
             };
         }
     }
@@ -592,15 +581,15 @@ void NavigationBar::layoutPlatters() {
             continue;
         }
         const ipr::Rect frame = previousItems.at(id);
-        entry.appearance.target = 1;
+        entry.appearance.setTarget(1);
         const auto source =
             sourceElement(id, frame, currentItems, previousItems, maxMatchDistance, pixelScale);
         if (!source) {
             continue;
         }
         const auto &target = currentItems.at(*source);
-        entry.origin[0].target = target.origin.x;
-        entry.origin[1].target = target.origin.y;
+        entry.origin[0].setTarget(target.origin.x);
+        entry.origin[1].setTarget(target.origin.y);
         const bool sourceChanges = !previousItems.contains(*source);
         if (!sourceChanges) {
             const auto *sourceLayout = layoutItems.at(*source);
@@ -627,15 +616,14 @@ void NavigationBar::layoutPlatters() {
         entry.unionID = item->unionID;
         entry.size = item->box.size;
         entry.removed = false;
-        // An unchanged element list adds no transaction: only a new target counts.
-        const bool moved = std::abs(entry.origin[0].target - item->box.origin.x) > 1e-6 ||
-                           std::abs(entry.origin[1].target - item->box.origin.y) > 1e-6;
-        entry.origin[0].target = item->box.origin.x;
-        entry.origin[1].target = item->box.origin.y;
+        const bool moved = std::abs(entry.origin[0].target() - item->box.origin.x) > 1e-6 ||
+                           std::abs(entry.origin[1].target() - item->box.origin.y) > 1e-6;
+        entry.origin[0].setTarget(item->box.origin.x);
+        entry.origin[1].setTarget(item->box.origin.y);
         if (!state.animated) {
-            entry.origin[0].reset(item->box.origin.x);
-            entry.origin[1].reset(item->box.origin.y);
-            entry.appearance.reset(0);
+            entry.origin[0].snap(item->box.origin.x);
+            entry.origin[1].snap(item->box.origin.y);
+            entry.appearance.snap(0);
             entry.itemLevel = false;
             entry.scheduled = false;
             entry.scheduledDelay = 0;
@@ -648,31 +636,29 @@ void NavigationBar::layoutPlatters() {
         changed = true;
         entry.scheduled = false;
         entry.scheduledDelay = 0;
-        entry.appearance.target = 0;
+        entry.appearance.setTarget(0);
         entry.itemLevel = current.contains(item->section) && previous.contains(item->section);
         if (wasRemoved) {
-            // An element that returns before its removal completed animates back from where it is.
             continue;
         }
-        entry.origin[0].reset(item->box.origin.x);
-        entry.origin[1].reset(item->box.origin.y);
+        entry.origin[0].snap(item->box.origin.x);
+        entry.origin[1].snap(item->box.origin.y);
         if (!entry.itemLevel) {
-            entry.appearance.reset(0);
+            entry.appearance.snap(0);
             continue;
         }
-        // SpringValue::reset also moves the target, so the targets are set again after each start.
-        entry.appearance.reset(1);
-        entry.appearance.target = 0;
+        entry.appearance.snap(1);
+        entry.appearance.setTarget(0);
         const auto source =
             sourceElement(id, item->box, previousItems, currentItems, maxMatchDistance, pixelScale);
         if (!source) {
             continue;
         }
         const auto &start = previousItems.at(*source);
-        entry.origin[0].reset(start.origin.x);
-        entry.origin[1].reset(start.origin.y);
-        entry.origin[0].target = item->box.origin.x;
-        entry.origin[1].target = item->box.origin.y;
+        entry.origin[0].snap(start.origin.x);
+        entry.origin[1].snap(start.origin.y);
+        entry.origin[0].setTarget(item->box.origin.x);
+        entry.origin[1].setTarget(item->box.origin.y);
         const bool sourceChanges = !currentItems.contains(*source);
         const auto result = geometryResult(start, item->box, pixelScale);
         if (!sourceChanges) {
@@ -711,12 +697,11 @@ void NavigationBar::layoutPlatters() {
         if (current.contains(key)) {
             continue;
         }
-        if (animation.opacity.target == 1 && state.animated) {
+        if (animation.opacity.target() == 1 && state.animated) {
             changed = true;
             animation.transitioning = true;
             animation.scheduled = false;
             animation.scheduledDelay = 0;
-            // CanMatchEntry: only a platter none of whose items stay in another one.
             const bool itemsRemain =
                 std::any_of(animation.contents.begin(), animation.contents.end(), [&](const GlassItemID &id) {
                     return currentItems.contains(id);
@@ -731,11 +716,10 @@ void NavigationBar::layoutPlatters() {
                     target.origin.x, target.origin.y, target.size.width, target.size.height
                 };
                 for (size_t i = 0; i < values.size(); ++i) {
-                    animation.frame[i].target = values[i];
+                    animation.frame[i].setTarget(values[i]);
                 }
                 animation.matched = true;
                 startPulse(*source, transitionAnchor(target, containerSize), blursContent(frame, target));
-                // A removed platter whose source is itself inserted waits the minimum delay.
                 const auto result = geometryResult(target, frame, pixelScale);
                 if (const auto delay =
                         resolvedScheduledDelay(result, true, !previous.contains(*source), containerSize)) {
@@ -745,7 +729,7 @@ void NavigationBar::layoutPlatters() {
                 animation.matched = false;
             }
         }
-        animation.opacity.target = 0;
+        animation.opacity.setTarget(0);
     }
     for (const auto &[key, frame] : current) {
         auto &platter = platters_[key];
@@ -793,40 +777,36 @@ void NavigationBar::layoutPlatters() {
             frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
         };
         for (size_t i = 0; i < target.size(); ++i) {
-            if (std::abs(animation.frame[i].target - target[i]) > 1e-6) {
+            if (std::abs(animation.frame[i].target() - target[i]) > 1e-6) {
                 changed = true;
             }
-            animation.frame[i].target = target[i];
+            animation.frame[i].setTarget(target[i]);
             if (created || !state.animated) {
-                animation.frame[i].reset(target[i]);
+                animation.frame[i].snap(target[i]);
             }
         }
         const auto &itemFrame = layout.at(key);
-        animation.stretch.target =
+        const double stretchTarget =
             stretching ? frame.origin.x + frame.size.width / 2 - itemFrame.origin.x - itemFrame.size.width / 2
                        : 0;
+        animation.stretch.setTarget(stretchTarget);
         if (!state.animated) {
-            animation.stretch.reset(animation.stretch.target);
+            animation.stretch.snap(stretchTarget);
         }
         if (insertionSource) {
-            // It starts on the neighbour's geometry at 0.2 of its size and springs to its own.
             const auto &source = previous.at(*insertionSource);
             const std::array<double, 4> start{
                 source.origin.x, source.origin.y, source.size.width, source.size.height
             };
             for (size_t i = 0; i < start.size(); ++i) {
-                animation.frame[i].value = start[i];
-                animation.frame[i].velocity = 0;
+                animation.frame[i].setValue(start[i]);
+                animation.frame[i].setVelocity(0);
             }
             animation.matched = true;
-            animation.opacity.value = std::min(animation.opacity.value, 0.0);
-            // Both the source and the inserted platter pulse about the source's transition anchor;
-            // only the source's content blurs.
+            animation.opacity.setValue(std::min(animation.opacity.value(), 0.0));
             const auto anchor = transitionAnchor(source, containerSize);
             startPulse(*insertionSource, anchor, blursContent(source, frame));
             startPulse(key, anchor, false);
-            // Disjoint shapes kick both platters apart along the offset between their centres, and the
-            // inserted platter waits unless its source leaves.
             const auto result = geometryResult(source, frame, pixelScale);
             if (result.offset) {
                 state.platters[*insertionSource].kick.start(*result.offset);
@@ -840,38 +820,36 @@ void NavigationBar::layoutPlatters() {
         } else if (created) {
             animation.matched = false;
         }
-        animation.opacity.target = 1;
+        animation.opacity.setTarget(1);
         if (created) {
-            animation.opacity.value = state.animated ? 0 : 1;
+            animation.opacity.setValue(state.animated ? 0 : 1);
         }
         const ipr::Size size{
-            std::max(0.0, animation.frame[2].value), std::max(0.0, animation.frame[3].value)
+            std::max(0.0, animation.frame[2].value()), std::max(0.0, animation.frame[3].value())
         };
         platter->setBounds({0, 0, size.width, size.height});
         platter->setCenter(
-            {animation.frame[0].value + size.width / 2, animation.frame[1].value + size.height / 2}
+            {animation.frame[0].value() + size.width / 2, animation.frame[1].value() + size.height / 2}
         );
         if (!state.animated) {
             platter->setTransform({});
         } else if (created) {
-            // A new group starts transparent, enlarged or on its neighbour at 0.2 of its size, and
-            // springs to its size and opacity.
-            const auto appearance = appearanceScale(animation.opacity.value, size.width, animation.matched);
+            const auto appearance = appearanceScale(animation.opacity.value(), size.width, animation.matched);
             platter->setTransform(platterTransform(
                 animation.pulse, animation.pulseAnchor, size, appearance, animation.kick.translation()
             ));
         }
-        platter->setAlpha(animation.opacity.value);
+        platter->setAlpha(animation.opacity.value());
     }
     if (!state.animated) {
         for (auto &[key, animation] : state.platters) {
-            animation.opacity.reset(animation.opacity.target);
-            platters_.at(key)->setAlpha(animation.opacity.value);
+            animation.opacity.snap(animation.opacity.target());
+            platters_.at(key)->setAlpha(animation.opacity.value());
         }
     } else if (changed) {
-        // Every animated update adds the transaction's animations to the container.
         const double duration = state.interactive ? 0.2 : 0.416;
-        state.transaction = FluidSpringProgress(duration, state.interactive ? 1 : 0.75);
+        state.transaction.snap(0.0);
+        state.transaction.retarget(1.0, Spring::fromResponse(duration, state.interactive ? 1.0 : 0.75));
     }
     for (const auto &[key, platter] : platters_) {
         updatePlatterContentTransform(key);
@@ -892,10 +870,10 @@ void NavigationBar::updatePlatterContentTransform(unsigned key) {
     // and appearance scale with it. The groups lay their items out in the bar row's coordinates, placed so
     // that the row maps onto the platter's frame; an interactive stretch moves them with the platter's
     // centre.
-    const double originX = animation.frame[0].value;
-    const double originY = animation.frame[1].value;
+    const double originX = animation.frame[0].value();
+    const double originY = animation.frame[1].value();
     const auto appearance = animation.transitioning
-                                ? std::optional<double>(std::clamp(animation.opacity.value, 0.0, 1.0))
+                                ? std::optional<double>(std::clamp(animation.opacity.value(), 0.0, 1.0))
                                 : std::nullopt;
     for (const auto &content : buttonAnimation_->contents) {
         const auto group = content->platterContentView(key);
@@ -906,7 +884,7 @@ void NavigationBar::updatePlatterContentTransform(unsigned key) {
             platter->insertSubview(group, 0);
         }
         const auto size = content->bounds().size;
-        group->setFrame({animation.stretch.value - originX, -originY, size.width, size.height});
+        group->setFrame({animation.stretch.value() - originX, -originY, size.width, size.height});
         group->setUserInteractionEnabled(content == content_ && !outgoingContent_);
         content->setPlatterPresentation(key, animation.pulse.blurRadius(), appearance);
     }
@@ -934,19 +912,16 @@ void NavigationBar::updateItemPresentations() {
             Presentation presentation{item.box.origin, 0};
             if (entry != state.items.end() && owners[item.id] == content.get()) {
                 const auto &value = entry->second;
-                presentation.boxOrigin = {value.origin[0].value, value.origin[1].value};
-                // An item that appears or disappears with its whole platter rides the platter's glass,
-                // keeping its offset from the platter's origin.
+                presentation.boxOrigin = {value.origin[0].value(), value.origin[1].value()};
                 const auto platter = state.platters.find(item.section);
                 if (!value.itemLevel && platter != state.platters.end() && platter->second.transitioning) {
                     presentation.boxOrigin = {
-                        platter->second.frame[0].value + item.box.origin.x - item.sectionFrame.origin.x,
-                        platter->second.frame[1].value + item.box.origin.y - item.sectionFrame.origin.y
+                        platter->second.frame[0].value() + item.box.origin.x - item.sectionFrame.origin.x,
+                        platter->second.frame[1].value() + item.box.origin.y - item.sectionFrame.origin.y
                     };
                 }
                 if (value.itemLevel) {
-                    // Matched item fade: scale toward 0.2 and blur up to radius 10 about the item's center.
-                    const double amount = value.appearance.value;
+                    const double amount = value.appearance.value();
                     presentation.opacity = std::clamp(1 - amount, 0.0, 1.0);
                     presentation.scale = 1 + amount * (0.2 - 1);
                     presentation.blurRadius = 10 * std::clamp(amount, 0.0, 1.0);
@@ -1026,7 +1001,7 @@ void NavigationBar::updatePlatterGlass() {
         const auto animation = buttonAnimation_->platters.find(key);
         if (animation != buttonAnimation_->platters.end() && animation->second.transitioning &&
             !animation->second.matched) {
-            const double opacity = std::clamp(animation->second.opacity.value, 0.0, 1.0);
+            const double opacity = std::clamp(animation->second.opacity.value(), 0.0, 1.0);
             if (opacity > 0) {
                 fading.push_back({shape, opacity, size});
             }

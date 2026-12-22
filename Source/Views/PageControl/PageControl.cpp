@@ -4,7 +4,7 @@
 //
 
 #include "UiUi/Views/PageControl/PageControl.h"
-#include "UiUi/Animation/Spring.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Animation/VelocityIntegrator/VelocityIntegrator.h"
 #include "UiUi/Application/Window.h"
 #include "UiUi/Application/WindowScene.h"
@@ -49,11 +49,9 @@ constexpr double successiveTapResetDelay = 0.75;
 constexpr double pageSpringResponse = 0.15;
 constexpr double scrubSpringResponse = 0.25;
 constexpr double platterSpringResponse = 0.10;
-constexpr double activeFadeInDuration = 1.0 / 64.0;
+constexpr double activeFadeInDuration = 0.02;
 constexpr double discreteFadeOutDuration = 0.125;
 constexpr double programmaticFadeOutDuration = 0.25;
-constexpr double springPositionEpsilon = 1e-4;
-constexpr double springVelocityEpsilon = 1e-3;
 
 enum class ResolvedLayoutDirection : int {
     HorizontalForward = 0,
@@ -83,67 +81,9 @@ double ceilToScale(double value, double scale) {
     return std::ceil(value * scale - 1e-9) / scale;
 }
 
-double evaluateCubicTimingCurve(double x1, double y1, double x2, double y2, double x, double epsilon) {
-    if (x <= 0.0) {
-        return 0.0;
-    }
-    if (x >= 1.0) {
-        return 1.0;
-    }
-    const double cx = 3.0 * x1;
-    const double bx = 3.0 * (x2 - x1) - cx;
-    const double ax = 1.0 - cx - bx;
-
-    const auto sampleX = [&](double t) { return ((ax * t + bx) * t + cx) * t; };
-    const auto sampleXDerivative = [&](double t) { return (3.0 * ax * t + 2.0 * bx) * t + cx; };
-
-    double t = x;
-    bool converged = false;
-    for (int step = 0; step < 8; ++step) {
-        const double error = sampleX(t) - x;
-        if (std::abs(error) < epsilon) {
-            converged = true;
-            break;
-        }
-        const double slope = sampleXDerivative(t);
-        if (std::abs(slope) < 1e-6) {
-            break;
-        }
-        t -= error / slope;
-    }
-    if (!converged) {
-        double low = 0.0;
-        double high = 1.0;
-        t = x;
-        for (int step = 0; step < 32 && low < high; ++step) {
-            const double error = sampleX(t) - x;
-            if (std::abs(error) < epsilon) {
-                break;
-            }
-            if (error < 0.0) {
-                low = t;
-            } else {
-                high = t;
-            }
-            t = 0.5 * (low + high);
-        }
-    }
-
-    const double cy = 3.0 * y1;
-    const double by = 3.0 * (y2 - y1) - cy;
-    const double ay = 1.0 - cy - by;
-    return ((ay * t + by) * t + cy) * t;
-}
-
 double solveIndicatorTransformCurve(double u) {
     const double clamped = std::clamp(u, 0.0, 1.0);
-    if (clamped <= 0.0) {
-        return 0.0;
-    }
-    if (clamped >= 1.0) {
-        return 1.0;
-    }
-    return std::abs(evaluateCubicTimingCurve(0.375, -0.125, -0.3125, 0.125, clamped, 1e-5));
+    return clamped * clamped * (3.0 - 2.0 * clamped);
 }
 
 // Phone/Pad use Footnote + Small capped to ExtraExtraLarge; Mac uses point size 8.0.
@@ -212,47 +152,6 @@ Color interpolateColor(const Color &from, const Color &to, double progress, cons
         a.alpha + (b.alpha - a.alpha) * t
     );
 }
-
-struct SpringValue {
-    double value = 0.0;
-    double velocity = 0.0;
-    double target = 0.0;
-    bool animating = false;
-
-    void setImmediate(double next) {
-        value = next;
-        target = next;
-        velocity = 0.0;
-        animating = false;
-    }
-
-    void setTarget(double next) {
-        target = next;
-        if (std::abs(value - target) <= springPositionEpsilon &&
-            std::abs(velocity) <= springVelocityEpsilon) {
-            setImmediate(next);
-            return;
-        }
-        animating = true;
-    }
-
-    bool advance(const Spring &spring, double dt) {
-        if (!animating) {
-            return false;
-        }
-        if (dt > 0.0) {
-            spring.update(value, velocity, target, dt);
-        }
-        if (std::abs(value - target) <= springPositionEpsilon &&
-            std::abs(velocity) <= springVelocityEpsilon) {
-            value = target;
-            velocity = 0.0;
-            animating = false;
-            return false;
-        }
-        return true;
-    }
-};
 
 struct LinearRamp {
     double value = 0.0;
@@ -449,10 +348,10 @@ struct PageControl::Storage {
     std::shared_ptr<ImpactFeedbackGenerator> joggingFeedback_;
 
     // In-process spring states.
-    SpringValue displayedPagePosition_;
-    SpringValue scrubProgress_;
-    SpringValue contentScale_{1.0, 0.0, 1.0, false};
-    SpringValue platterAlpha_;
+    SpringState displayedPagePosition_{0.0, Spring::fromResponse(pageSpringResponse, 1.0)};
+    SpringState scrubProgress_{0.0, Spring::fromResponse(scrubSpringResponse, 1.0)};
+    SpringState contentScale_{1.0, Spring::fromResponse(scrubSpringResponse, 1.0)};
+    SpringState platterAlpha_{0.0, Spring::fromResponse(platterSpringResponse, 1.0)};
     std::optional<double> lastAnimationTimestamp_;
 
     // Sliding window state for the visible indicator range.
@@ -694,8 +593,8 @@ struct PageControl::Storage {
     }
 
     bool hasActiveInProcessAnimations() const {
-        if (isScrubbing_ || displayedPagePosition_.animating || scrubProgress_.animating ||
-            contentScale_.animating || platterAlpha_.animating) {
+        if (isScrubbing_ || displayedPagePosition_.isRunning() || scrubProgress_.isRunning() ||
+            contentScale_.isRunning() || platterAlpha_.isRunning()) {
             return true;
         }
         for (const auto &[page, ramp] : indicatorExpandProgress_) {
@@ -727,7 +626,7 @@ struct PageControl::Storage {
 
         if (hasGlassBackground_) {
             glassEffect->setInteractive(true);
-            platterAlpha_.setImmediate(1.0);
+            platterAlpha_.snap(1.0);
             backgroundView_->setAlpha(1.0);
             const std::shared_ptr<const VisualEffect> targetEffect =
                 isPlatterExpanded_ ? std::static_pointer_cast<const VisualEffect>(glassEffect) : nullptr;
@@ -754,7 +653,7 @@ struct PageControl::Storage {
             platterAlpha_.setTarget(targetAlpha);
             requestAnimationTick(control);
         } else {
-            platterAlpha_.setImmediate(targetAlpha);
+            platterAlpha_.snap(targetAlpha);
             backgroundView_->setAlpha(targetAlpha);
         }
     }
@@ -788,7 +687,7 @@ struct PageControl::Storage {
     void setDisplayedPage(PageControl &control, int targetPage, bool animated, bool discrete) {
         if (numberOfPages_ <= 0 || targetPage < 0) {
             displayedPage_ = -1;
-            displayedPagePosition_.setImmediate(0.0);
+            displayedPagePosition_.snap(0.0);
             indicatorExpandProgress_.clear();
             control.setNeedsLayout();
             return;
@@ -799,7 +698,7 @@ struct PageControl::Storage {
         displayedPage_ = clampedTarget;
 
         if (!animated || !hasCompletedInitialLayout_) {
-            displayedPagePosition_.setImmediate(static_cast<double>(clampedTarget));
+            displayedPagePosition_.snap(static_cast<double>(clampedTarget));
             for (auto &[page, ramp] : indicatorExpandProgress_) {
                 ramp.setImmediate(page == clampedTarget ? 1.0 : 0.0);
             }
@@ -1007,8 +906,8 @@ struct PageControl::Storage {
             contentScale_.setTarget(targetScale);
             requestAnimationTick(control);
         } else {
-            scrubProgress_.setImmediate(targetScrub);
-            contentScale_.setImmediate(targetScale);
+            scrubProgress_.snap(targetScrub);
+            contentScale_.snap(targetScale);
         }
         if (!scrubbing) {
             joggingDistance_ = 0.0;
@@ -1422,7 +1321,7 @@ void PageControl::setPlatterEffect(std::shared_ptr<const VisualEffect> effect) {
     ensurePrepared();
     storage_->platterEffect_ = effect ? effect->clone() : nullptr;
     storage_->syncPlatterMaterial(*this, storage_->hasCompletedInitialLayout_);
-    if (storage_->hasGlassBackground_ && storage_->contentScale_.target != 1.0) {
+    if (storage_->hasGlassBackground_ && storage_->contentScale_.target() != 1.0) {
         storage_->contentScale_.setTarget(1.0);
         storage_->requestAnimationTick(*this);
     }
@@ -1643,7 +1542,7 @@ void PageControl::didTapPageControl(TapGestureRecognizer &recognizer) {
                 storage_->setInteractivePage(*this, targetPage, true, false, std::nullopt, [this] {
                     emitValueChanged();
                 });
-            if (!changed && !storage_->displayedPagePosition_.animating) {
+            if (!changed && !storage_->displayedPagePosition_.isRunning()) {
                 storage_->interactionState_ = PageControlInteractionState::None;
             }
             return;
@@ -1730,7 +1629,7 @@ void PageControl::didTapPageControl(TapGestureRecognizer &recognizer) {
     const bool changed = storage_->setInteractivePage(*this, targetPage, true, false, std::nullopt, [this] {
         emitValueChanged();
     });
-    if (!changed && !storage_->displayedPagePosition_.animating) {
+    if (!changed && !storage_->displayedPagePosition_.isRunning()) {
         storage_->interactionState_ = PageControlInteractionState::None;
     }
 }
@@ -1927,7 +1826,7 @@ void PageControl::layoutSubviews() {
         const int margin = std::clamp((visibleCount - 2) / 2, 0, 2);
         const double m = static_cast<double>(margin);
         const double p = std::clamp(
-            storage_->displayedPagePosition_.value, 0.0, static_cast<double>(storage_->numberOfPages_ - 1)
+            storage_->displayedPagePosition_.value(), 0.0, static_cast<double>(storage_->numberOfPages_ - 1)
         );
         const double maxStart = static_cast<double>(storage_->numberOfPages_ - visibleCount);
         if (storage_->continuousStartIndex_ > p - m) {
@@ -1968,7 +1867,7 @@ void PageControl::layoutSubviews() {
         vertical ? ipr::Size{contentCross, contentAlong} : ipr::Size{contentAlong, contentCross};
 
     const double jogOffset = (!storage_->hasGlassBackground_ && storage_->numberOfPages_ > visibleCount)
-                                 ? (storage_->joggingDistance_ * storage_->scrubProgress_.value)
+                                 ? (storage_->joggingDistance_ * storage_->scrubProgress_.value())
                                  : 0.0;
 
     const ipr::Point controlCenter{
@@ -1981,7 +1880,7 @@ void PageControl::layoutSubviews() {
     storage_->contentView_->layer()->setCornerRadius(contentCross * 0.5);
 
     storage_->contentView_->setTransform(
-        ipr::Transform3D::scale(storage_->contentScale_.value, storage_->contentScale_.value)
+        ipr::Transform3D::scale(storage_->contentScale_.value(), storage_->contentScale_.value())
     );
 
     // Layout platter backgroundView with capsule continuous corner radius and rubberband stretch.
@@ -1989,7 +1888,7 @@ void PageControl::layoutSubviews() {
     storage_->backgroundView_->setCenter({contentSize.width * 0.5, contentSize.height * 0.5});
     storage_->backgroundView_->setContinuousCornerRadius(contentCross * 0.5);
     if (!storage_->hasGlassBackground_) {
-        storage_->backgroundView_->setAlpha(storage_->platterAlpha_.value);
+        storage_->backgroundView_->setAlpha(storage_->platterAlpha_.value());
     }
 
     ipr::Transform3D platterStretch;
@@ -2085,22 +1984,18 @@ bool PageControl::advanceAnimations(double timestamp) {
     }
     storage_->lastAnimationTimestamp_ = timestamp;
 
-    static const Spring pageSpring = Spring::fromResponse(pageSpringResponse, 1.0);
-    static const Spring scrubSpring = Spring::fromResponse(scrubSpringResponse, 1.0);
-    static const Spring platterSpring = Spring::fromResponse(platterSpringResponse, 1.0);
-
     bool running = false;
-    const bool wasPageAnimating = storage_->displayedPagePosition_.animating;
-    running = storage_->displayedPagePosition_.advance(pageSpring, dt) || running;
-    if (wasPageAnimating && !storage_->displayedPagePosition_.animating &&
+    const bool wasPageAnimating = storage_->displayedPagePosition_.isRunning();
+    running = storage_->displayedPagePosition_.advance(dt, SpringTolerance::precise()) || running;
+    if (wasPageAnimating && !storage_->displayedPagePosition_.isRunning() &&
         storage_->interactionState_ == PageControlInteractionState::Discrete) {
         storage_->interactionState_ = PageControlInteractionState::None;
     }
 
-    running = storage_->scrubProgress_.advance(scrubSpring, dt) || running;
-    running = storage_->contentScale_.advance(scrubSpring, dt) || running;
+    running = storage_->scrubProgress_.advance(dt, SpringTolerance::precise()) || running;
+    running = storage_->contentScale_.advance(dt, SpringTolerance::precise()) || running;
     if (!storage_->hasGlassBackground_) {
-        running = storage_->platterAlpha_.advance(platterSpring, dt) || running;
+        running = storage_->platterAlpha_.advance(dt, SpringTolerance::precise()) || running;
     }
 
     for (auto it = storage_->indicatorExpandProgress_.begin();

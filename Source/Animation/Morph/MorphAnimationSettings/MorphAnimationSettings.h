@@ -7,7 +7,7 @@
 
 #include "UiUi/Animation/Spring.h"
 
-namespace uiui::detail::animationKit {
+namespace uiui::detail::morph {
 // Spring parameters (damping ratio and response in seconds) before applying the global speed multiplier.
 struct SpringParameters {
     double dampingRatio = 1;
@@ -24,9 +24,7 @@ struct MorphAnimationSettings {
     SpringParameters collapsedSourceSpring{1.0, 0.3};
     SpringParameters blurInSpring{1.0, 0.3};
     SpringParameters blurOutSpring{0.8, 0.45};
-    // "Lens off": the lensing strength's return, growing and shrinking. The lensing dimension's first step
-    // commits together with "Change lensing dimension", which retargets it before it animates a frame, so
-    // it has no effect.
+    // "Lens off": the lensing strength's return, growing and shrinking.
     SpringParameters lensingGrowReturnSpring{1.0, 0.6};
     SpringParameters lensingShrinkReturnSpring{1.0, 0.4};
     // "Blur in" scales the lensing portal container to lerp(blurOutMaxScale, blurOutMinScale, clamp((H −
@@ -58,10 +56,6 @@ struct MorphAnimationSettings {
     SpringParameters liquidMorphSourceSpring{0.8, 0.3};
     // Vertical kicks: amount(base) = (2a − 1) × base × t, where a is the menu's vertical anchor and t =
     // clamp((H − kickMinimumHeight) / kickHeightRange, kickMinimumFraction, 1) for a menu of height H.
-    // Each blob's kick view moves by its amount times the blob's scale. The menu blob's kick rises at once
-    // on `kickRiseSpring` and returns at `menuKickReturnDelay × speed` on the main spring; while shrinking
-    // the group blob's kick rises and returns at `groupKickReturnDelay × speed`, both on the absorb
-    // spring.
     SpringParameters kickRiseSpring{1.0, 0.2};
     double menuKickBase = -80;
     double groupKickBase = 40;
@@ -81,4 +75,4 @@ struct MorphAnimationSettings {
     // A spring for parameters, with the settings' speed applied.
     Spring spring(const SpringParameters &parameters) const;
 };
-} // namespace uiui::detail::animationKit
+} // namespace uiui::detail::morph

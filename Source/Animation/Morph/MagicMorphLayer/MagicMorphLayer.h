@@ -14,7 +14,7 @@ class BlurFilter;
 class PortalLayer;
 } // namespace ipr
 
-namespace uiui::detail::animationKit {
+namespace uiui::detail::morph {
 // What a blob shows of another layer, replayed through a portal.
 struct MorphContent {
     std::shared_ptr<ipr::Layer> layer;
@@ -47,11 +47,7 @@ class MagicMorphLayer {
         return layer_;
     }
 
-    // Places the blob and its destinations, bottom first; the last is drawn on top. - The transformer: for
-    // a destination of item size iw × ih, sx = w / iw and sy = h / ih, folded by the axis (Width: sy = sx;
-    // Height: sx = sy); the transform layer is scaled by them, with bounds (iw, h / sx) at (w / 2, 0) for
-    // Width, (w / sy, ih) at (w / 2, 0) for Height, (iw, ih) at (w / 2, 0) otherwise. - The destination
-    // transformer: opacity p and a Gaussian blur of (1 − p) × `crossBlur`.
+    // Places the blob and its destinations, bottom first; the last is drawn on top.
     void update(
         ipr::Size content,
         ipr::Point center,
@@ -82,4 +78,4 @@ class MagicMorphLayer {
     std::shared_ptr<ipr::Layer> layer_;
     std::vector<Transform> transforms_;
 };
-} // namespace uiui::detail::animationKit
+} // namespace uiui::detail::morph

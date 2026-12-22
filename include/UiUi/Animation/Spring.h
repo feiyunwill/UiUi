@@ -13,13 +13,13 @@
 #include <stdexcept>
 
 namespace uiui {
-// Value-type spring parameters, ported from Respring.
+// Value-type damped harmonic oscillator parameters.
 class Spring {
     public:
     explicit Spring(double duration = 0.5, double bounce = 0);
 
-    // Raw signed frequency: positive for oscillation, zero for critical damping,
-    // negative for overdamping. This corresponds to Rust's Spring::new.
+    // Raw signed frequency: positive for underdamping, zero for critical damping,
+    // negative for overdamping.
     Spring(double angularFrequency, double decayConstant, double mass);
 
     static Spring fromResponse(double response, double dampingRatio);
@@ -31,6 +31,10 @@ class Spring {
     }
 
     static Spring fromSettlingDuration(double settlingDuration, double dampingRatio, double epsilon = 0.001);
+
+    static Spring fromSettlingDuration(
+        double settlingDuration, double dampingRatio, double initialVelocity, double epsilon
+    );
 
     static Spring smooth(double duration = 0.5, double extraBounce = 0);
 
@@ -88,43 +92,108 @@ class Spring {
         return force<double>(target, position, velocity);
     }
 
-    // Matches Respring's estimate, including its 0.1-second search and zero
-    // fallback for nonoscillating springs. It is not a strict stopping bound.
+    // Estimates the time in seconds at which the analytical displacement envelope stays within
+    // `epsilon` of `target`.
     template <VectorArithmeticValue T>
     double
     settlingDuration(const T &target, const std::type_identity_t<T> &initialVelocity, double epsilon) const {
         using Arithmetic = VectorArithmetic<T>;
-        if (decayConstant_ == 0) {
+        const double targetMagnitude = std::sqrt(Arithmetic::magnitudeSquared(target));
+        const double velocityMagnitude = std::sqrt(Arithmetic::magnitudeSquared(initialVelocity));
+        if (!std::isfinite(targetMagnitude) || !std::isfinite(velocityMagnitude) || !std::isfinite(epsilon) ||
+            epsilon <= 0.0) {
             return std::numeric_limits<double>::infinity();
         }
-        if (angularFrequency_ <= 0) {
-            double bestTime = -1;
-            double time = 0;
-            double bestDistance = std::numeric_limits<double>::infinity();
-            for (int i = 0; i < 1024; ++i) {
-                const auto difference = Arithmetic::subtract(value(target, initialVelocity, time), target);
-                const double distance = std::sqrt(Arithmetic::magnitudeSquared(difference));
-                if (!std::isfinite(distance)) {
-                    break;
-                }
-                if (bestDistance >= epsilon) {
-                    if (distance < bestDistance) {
-                        bestTime = time;
-                        bestDistance = distance;
-                    }
-                } else if (distance >= epsilon) {
-                    bestDistance = std::numeric_limits<double>::infinity();
-                } else if (time - bestTime > 1) {
-                    return bestTime;
-                }
-                time += 0.1;
-            }
-            return 0;
+        if (targetMagnitude <= epsilon && velocityMagnitude == 0.0) {
+            return 0.0;
         }
-        const auto difference = Arithmetic::subtract(scaled(target, decayConstant_), initialVelocity);
-        const double magnitude = std::sqrt(Arithmetic::magnitudeSquared(difference)) +
-                                 std::sqrt(Arithmetic::magnitudeSquared(target));
-        return std::max(0.0, -std::log(epsilon / magnitude) / decayConstant_);
+        if (!std::isfinite(decayConstant_) || decayConstant_ <= 0.0) {
+            return std::numeric_limits<double>::infinity();
+        }
+        if (angularFrequency_ > 0.0) {
+            const auto sinCoefficient = scaled(
+                Arithmetic::subtract(scaled(target, decayConstant_), initialVelocity), 1.0 / angularFrequency_
+            );
+            const double amplitude = std::hypot(
+                targetMagnitude, std::sqrt(Arithmetic::magnitudeSquared(sinCoefficient))
+            );
+            if (!std::isfinite(amplitude)) {
+                return std::numeric_limits<double>::infinity();
+            }
+            if (amplitude <= epsilon) {
+                return 0.0;
+            }
+            return std::max(0.0, std::log(amplitude / epsilon) / decayConstant_);
+        }
+        if (angularFrequency_ < 0.0) {
+            const double omega = -angularFrequency_;
+            if (decayConstant_ <= omega) {
+                return std::numeric_limits<double>::infinity();
+            }
+            const double slowRate = omega - decayConstant_;
+            const double fastRate = -omega - decayConstant_;
+            const auto slowCoeff = scaled(
+                Arithmetic::subtract(initialVelocity, scaled(target, decayConstant_ + omega)), 0.5 / omega
+            );
+            const auto fastCoeff = scaled(
+                Arithmetic::subtract(scaled(target, decayConstant_ - omega), initialVelocity), 0.5 / omega
+            );
+            const double c1 = std::sqrt(Arithmetic::magnitudeSquared(slowCoeff));
+            const double c2 = std::sqrt(Arithmetic::magnitudeSquared(fastCoeff));
+            const auto envelope = [&](double t) {
+                return c1 * std::exp(slowRate * t) + c2 * std::exp(fastRate * t);
+            };
+            if (!std::isfinite(c1) || !std::isfinite(c2)) {
+                return std::numeric_limits<double>::infinity();
+            }
+            if (envelope(0.0) <= epsilon) {
+                return 0.0;
+            }
+            double low = 0.0;
+            double high = std::log((c1 + c2) / epsilon) / (-slowRate);
+            if (!std::isfinite(high) || high <= 0.0) {
+                return std::numeric_limits<double>::infinity();
+            }
+            for (int step = 0; step < 60; ++step) {
+                const double mid = 0.5 * (low + high);
+                if (envelope(mid) > epsilon) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            return high;
+        }
+        // Critically damped: ||d(t)|| <= (||A|| + ||B|| * t) * exp(-gamma * t).
+        const auto linearCoeff = Arithmetic::subtract(scaled(target, decayConstant_), initialVelocity);
+        const double bMag = std::sqrt(Arithmetic::magnitudeSquared(linearCoeff));
+        const auto envelope = [&](double t) {
+            return (targetMagnitude + bMag * t) * std::exp(-decayConstant_ * t);
+        };
+        const double peakTime =
+            bMag > 0.0 ? std::max(0.0, 1.0 / decayConstant_ - targetMagnitude / bMag) : 0.0;
+        if (envelope(peakTime) <= epsilon) {
+            return 0.0;
+        }
+        double low = peakTime;
+        double span = 1.0 / decayConstant_;
+        double high = low + span;
+        for (int step = 0; step < 128 && envelope(high) > epsilon; ++step) {
+            span *= 2.0;
+            high = low + span;
+        }
+        if (!std::isfinite(high)) {
+            return std::numeric_limits<double>::infinity();
+        }
+        for (int step = 0; step < 60; ++step) {
+            const double mid = 0.5 * (low + high);
+            if (envelope(mid) > epsilon) {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        return high;
     }
 
     template <VectorArithmeticValue T>

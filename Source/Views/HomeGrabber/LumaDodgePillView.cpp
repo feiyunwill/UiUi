@@ -10,11 +10,11 @@
 #include "Scene/ColorMatrixFilter.h"
 #include "Scene/LuminanceColorMapFilter.h"
 #include "Scene/ImageContent.h"
-#include "UiUi/Animation/Spring.h"
 #include "UiUi/Events/EventDispatcher.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 
 namespace uiui {
 namespace {
@@ -284,14 +284,19 @@ ipr::Size LumaDodgePillView::sizeThatFits(ipr::Size availableSize) const {
     return suggestedSizeForContentWidth(availableSize.width);
 }
 
-// Starts the hint bounce animation.
+// Starts the hint bounce animation with an upward velocity impulse sized to reach -bounceDisplacement.
 void LumaDodgePillView::bounce() {
-    bounceStartTimestamp_ = currentDispatcherTimestamp();
-    if (!bounceStartTimestamp_) {
-        // Armed sentinel: advanceAnimations captures the first frame timestamp when no dispatcher clock
-        // is active yet.
-        bounceStartTimestamp_ = -1.0;
-    }
+    constexpr double bounceResponse = 0.35;
+    constexpr double bounceDampingRatio = 0.4;
+    const double omega0 = 2.0 * std::numbers::pi / bounceResponse;
+    const double sinTheta = std::sqrt(1.0 - bounceDampingRatio * bounceDampingRatio);
+    const double peakFactor = std::exp((bounceDampingRatio / sinTheta) * std::acos(bounceDampingRatio));
+    const double impulseVelocity = -settings_.bounceDisplacement * omega0 * peakFactor;
+
+    bounceOffsetY_.setSpring(Spring::fromResponse(bounceResponse, bounceDampingRatio));
+    bounceOffsetY_.setTarget(0.0);
+    bounceOffsetY_.setVelocity(bounceOffsetY_.velocity() + impulseVelocity);
+    bounceLastTimestamp_ = currentDispatcherTimestamp();
     setNeedsAnimationUpdate();
 }
 
@@ -302,7 +307,7 @@ void LumaDodgePillView::layoutSubviews() {
 
 bool LumaDodgePillView::advanceAnimations(double timestamp) {
     if (!std::isfinite(timestamp)) {
-        return styleAnimation_.has_value() || bounceStartTimestamp_.has_value();
+        return styleAnimation_.has_value() || bounceOffsetY_.isRunning();
     }
 
     bool running = false;
@@ -329,25 +334,13 @@ bool LumaDodgePillView::advanceAnimations(double timestamp) {
         applyPresentedStyle();
     }
 
-    if (bounceStartTimestamp_) {
-        if (*bounceStartTimestamp_ < 0.0 || timestamp < *bounceStartTimestamp_) {
-            bounceStartTimestamp_ = timestamp;
-        }
-        const double elapsed = std::max(0.0, timestamp - *bounceStartTimestamp_);
-        static const Spring bounceSpring = Spring::fromPhysical(1.0, 300.0, 13.0);
-        const double displacement = settings_.bounceDisplacement;
-        const double reboundDelay = std::max(0.0, settings_.bounceReboundDelay);
-        const double firstImpulse = bounceSpring.value(-displacement, elapsed);
-        const double secondImpulse =
-            elapsed > reboundDelay ? bounceSpring.value(displacement, elapsed - reboundDelay) : 0.0;
-        bounceOffsetY_ = firstImpulse + secondImpulse;
-
-        const double settleDuration = reboundDelay + bounceSpring.settlingDuration(displacement, 1e-4);
-        if (elapsed >= settleDuration && std::abs(bounceOffsetY_) <= 1e-4) {
-            bounceOffsetY_ = 0.0;
-            bounceStartTimestamp_.reset();
-        } else {
+    if (bounceOffsetY_.isRunning()) {
+        const double dt = bounceLastTimestamp_ ? std::max(0.0, timestamp - *bounceLastTimestamp_) : 0.0;
+        bounceLastTimestamp_ = timestamp;
+        if (bounceOffsetY_.advance(dt, SpringTolerance::precise())) {
             running = true;
+        } else {
+            bounceLastTimestamp_.reset();
         }
         updateBackdropGeometry();
     }
@@ -374,7 +367,7 @@ void LumaDodgePillView::applyPresentedStyle() {
 void LumaDodgePillView::updateBackdropGeometry() {
     const auto size = bounds().size;
     backdropLayer_->setBounds({0.0, 0.0, size.width, size.height});
-    backdropLayer_->setPosition({size.width * 0.5, size.height * 0.5 + bounceOffsetY_});
+    backdropLayer_->setPosition({size.width * 0.5, size.height * 0.5 + bounceOffsetY_.value()});
     backdropLayer_->setCornerRadius(size.height * 0.5);
 }
 

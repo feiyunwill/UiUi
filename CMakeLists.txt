@@ -161,10 +161,9 @@ add_library(UiUi
     Source/Controllers/NavigationController/Internal/NavigationInteractionController.cpp
     Source/Controllers/NavigationController/Internal/NavigationPopGestureRecognizer.cpp
     Source/Controllers/NavigationController/Internal/NavigationContentPopGestureRecognizer.cpp
-    Source/AnimationKit/MorphAnimationSettings/MorphAnimationSettings.cpp
-    Source/AnimationKit/MagicMorphLayer/MagicMorphLayer.cpp
-    Source/AnimationKit/LiquidMorphAnimation/LiquidMorphAnimation.cpp
-    Source/AnimationKit/SpringAnimationState/SpringAnimationState.cpp
+    Source/Animation/Morph/MorphAnimationSettings/MorphAnimationSettings.cpp
+    Source/Animation/Morph/MagicMorphLayer/MagicMorphLayer.cpp
+    Source/Animation/Morph/LiquidMorphAnimation/LiquidMorphAnimation.cpp
     Source/Glass/GlassMaterialProvider/GlassMaterialProvider.cpp
     Source/Interactions/PassthroughScrollInteraction/PassthroughScrollGestureRecognizer.cpp
     Source/Interactions/PassthroughScrollInteraction/PassthroughGateGestureRecognizer.cpp

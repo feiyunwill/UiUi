@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Feedback/ImpactFeedbackGenerator/ImpactFeedbackGenerator.h"
 #include "UiUi/Gestures/LongPressGestureRecognizer/LongPressGestureRecognizer.h"
 #include "UiUi/Gestures/PanGestureRecognizer/PanGestureRecognizer.h"
@@ -100,7 +101,7 @@ class SwitchModernVisualElement final : public View, public GestureRecognizerDel
 
     // The knob's presented horizontal center in the element's coordinates.
     double knobPosition() const {
-        return knobPosition_;
+        return knobPosition_.value();
     }
 
     // The gradient's center in the element's coordinates: the active well-position spring animation's
@@ -128,14 +129,9 @@ class SwitchModernVisualElement final : public View, public GestureRecognizerDel
     private:
     // Active spring animation for the well gradient's horizontal position.
     struct WellPositionAnimation {
-        double toValue;
-        double position;
-        double velocity;
-        double elapsed;
-        double mass;
-        double stiffness;
-        double damping;
-        double duration;
+        SpringState position;
+        double elapsed = 0;
+        double duration = 0;
     };
 
     void initWithFrame();
@@ -211,9 +207,7 @@ class SwitchModernVisualElement final : public View, public GestureRecognizerDel
     bool enabled_ = true;
     // Pan translation recorded at the last value change.
     double zeroOffset_ = 0;
-    double knobPosition_ = 0;
-    double knobPositionTarget_ = 0;
-    double knobVelocity_ = 0;
+    SpringState knobPosition_{0.0, Spring::fromResponse(0.3, 1.0)};
     // The gradient's model position and its running position animation.
     ipr::Point wellImagePosition_;
     std::optional<WellPositionAnimation> wellPositionAnimation_;

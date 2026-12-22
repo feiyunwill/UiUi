@@ -4,7 +4,6 @@
 //
 
 #include "Source/Views/CollectionViewList/Internal/SwipeActionController/SwipeActionController.h"
-#include "UiUi/Animation/Spring.h"
 #include "UiUi/Application/Window.h"
 #include "Source/Views/CollectionViewList/Internal/SwipeActionPanGestureRecognizer/SwipeActionPanGestureRecognizer.h"
 #include "Source/Views/CollectionViewList/Internal/SwipeDismissalGestureRecognizer/SwipeDismissalGestureRecognizer.h"
@@ -12,11 +11,22 @@
 #include "UiUi/Views/CollectionView/CollectionView.h"
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 namespace uiui::detail::list {
 namespace {
 constexpr double padding = 10;
+constexpr double trackingSpringResponse = 0.35;
+constexpr double settlingSpringResponse = 0.45;
+constexpr double maxReleaseSpeed = 2000.0;
+constexpr SpringTolerance swipeTolerance{0.01, 0.01};
+
+double rubberBandExcess(double excess, double extent) {
+    if (!(excess > 0.0) || !(extent > 0.0)) {
+        return 0.0;
+    }
+    constexpr double coefficient = 0.55;
+    return extent * (1.0 - 1.0 / (1.0 + coefficient * excess / extent));
+}
 
 std::shared_ptr<View> namedView(const char *name) {
     auto view = std::make_shared<View>();
@@ -113,7 +123,7 @@ void SwipeActionController::handlePan() {
             direction_ = velocity < 0 ? -1 : 1;
             showActions(candidate, std::move(configuration));
         }
-        startOffset_ = target_;
+        startOffset_ = offset_.target();
         confirmationAdjustment_ = 0;
     }
     if (!decoration_) {
@@ -146,11 +156,12 @@ void SwipeActionController::handlePan() {
                 }
             }
         }
+        const double bandExtent = std::max(44.0, open);
         if (distance > limit) {
-            distance = limit + std::pow(distance - limit, 0.7f);
+            distance = limit + rubberBandExcess(distance - limit, bandExtent);
         }
         if (distance < 0) {
-            distance = -std::pow(-distance, 0.7f);
+            distance = -rubberBandExcess(-distance, bandExtent);
         }
         moveTo(direction_ * distance, true);
     } else if (state == GestureState::Ended || state == GestureState::Cancelled) {
@@ -235,23 +246,25 @@ void SwipeActionController::updateLayout() {
     }
     const auto frame = row->layoutAttributes()->frame();
     if (!buttonTraits_ || *buttonTraits_ != row->traitCollection() || buttonRowSize_ != frame.size) {
-        const bool open = buttonTraits_.has_value() && !tracking_ && target_ == direction_ * openDistance();
+        const bool open =
+            buttonTraits_.has_value() && !tracking_ && offset_.target() == direction_ * openDistance();
         SwipeActionButtonView::prepare(buttons_, frame.size, padding);
         buttonRowSize_ = frame.size;
         buttonTraits_ = row->traitCollection();
         if (open) {
-            target_ = direction_ * openDistance();
+            offset_.setTarget(direction_ * openDistance());
             setNeedsAnimationUpdate();
         }
     }
     decoration_->setFrame(frame);
+    const double currentOffset = offset_.value();
     const auto sign = view()->flipsHorizontalAxis() ? -1 : 1;
     row->setCenter(
-        {frame.origin.x + frame.size.width / 2 + sign * offset_, frame.origin.y + frame.size.height / 2}
+        {frame.origin.x + frame.size.width / 2 + sign * currentOffset, frame.origin.y + frame.size.height / 2}
     );
     mask_->setBounds(row->bounds());
-    mask_->setPosition({frame.size.width / 2 - offset_, frame.size.height / 2});
-    const double reveal = std::max(0.0, direction_ * offset_);
+    mask_->setPosition({frame.size.width / 2 - currentOffset, frame.size.height / 2});
+    const double reveal = std::max(0.0, direction_ * currentOffset);
     const double open = openDistance();
     const double pullWidth = std::max(open, reveal);
     pull_->setFrame({direction_ < 0 ? frame.size.width - pullWidth : 0, 0, pullWidth, frame.size.height});
@@ -329,13 +342,17 @@ void SwipeActionController::performAction(size_t index) {
 }
 
 void SwipeActionController::moveTo(double offset, bool tracking, double releaseVelocity) {
-    target_ = offset;
     tracking_ = tracking;
+    const Spring spring =
+        Spring::fromResponse(tracking && offset != 0 ? trackingSpringResponse : settlingSpringResponse, 1.0);
+    offset_.retarget(offset, spring);
     if (!tracking) {
-        const double delta = target_ - offset_;
-        constexpr double deltaTolerance = std::numeric_limits<float>::epsilon();
-        velocity_ =
-            std::abs(delta) > deltaTolerance ? delta * std::clamp(releaseVelocity / delta, 0.0, 200.0) : 0;
+        const double delta = offset - offset_.value();
+        if (delta * releaseVelocity > 0.0) {
+            offset_.setVelocity(std::clamp(releaseVelocity, -maxReleaseSpeed, maxReleaseSpeed));
+        } else {
+            offset_.setVelocity(0.0);
+        }
     }
     setNeedsAnimationUpdate();
 }
@@ -344,17 +361,14 @@ bool SwipeActionController::advanceAnimations(double timestamp) {
     if (!decoration_) {
         return false;
     }
-    const auto dt = lastTimestamp_ ? timestamp - *lastTimestamp_ : 0;
+    const auto dt = lastTimestamp_ ? std::max(0.0, timestamp - *lastTimestamp_) : 0.0;
     lastTimestamp_ = timestamp;
-    Spring::fromPhysical(2, tracking_ && target_ != 0 ? 400 : 200, 100)
-        .update(offset_, velocity_, target_, std::max(dt, 0.0));
-    const bool moving = std::abs(offset_ - target_) > 0.01 || std::abs(velocity_) > 0.01;
-    if (!moving) {
-        offset_ = target_;
-        velocity_ = 0;
-    }
+    const Spring spring = Spring::fromResponse(
+        tracking_ && offset_.target() != 0 ? trackingSpringResponse : settlingSpringResponse, 1.0
+    );
+    const bool moving = offset_.advance(dt, spring, swipeTolerance);
     updateLayout();
-    if (!moving && !tracking_ && target_ == 0 && !performing_) {
+    if (!moving && !tracking_ && offset_.target() == 0 && !performing_) {
         reset();
     }
     if (!moving) {
@@ -398,9 +412,7 @@ void SwipeActionController::reset() {
     lastTimestamp_.reset();
     startOffset_ = 0;
     confirmationAdjustment_ = 0;
-    target_ = 0;
-    offset_ = 0;
-    velocity_ = 0;
+    offset_.snap(0.0);
     performing_ = false;
     tracking_ = false;
     confirms_ = false;

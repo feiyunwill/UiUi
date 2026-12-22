@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "Source/AnimationKit/SpringAnimationState/SpringAnimationState.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Animation/ViewAnimation/ViewAnimation.h"
 #include "UiUi/Animation/Spring.h"
 #include "UiUi/Colors/Color.h"
@@ -85,11 +85,11 @@ class ViewAnimationState : public std::enable_shared_from_this<ViewAnimationStat
         AnimatedProperty property_;
         AnimatedValue from_;
         AnimatedValue to_;
-        // In process: one spring per component of the value (animatableData), presented values
-        // composed back into the property each frame.
-        std::vector<animationKit::SpringAnimationState> springs_;
-        double epsilonSquared_ = 0;
-        double transformEpsilonSquared_ = 0;
+        // In process: one spring state per component of the value, presented values composed back into
+        // the property each frame.
+        std::vector<SpringState> springs_;
+        SpringTolerance tolerance_ = SpringTolerance::standard();
+        SpringTolerance transformTolerance_ = SpringTolerance::standard();
         // Animated additively: the property shows its model value plus, for every running additive
         // animation of it, (from − to) × (1 − progress).
         bool additive_ = false;
@@ -112,7 +112,7 @@ class ViewAnimationState : public std::enable_shared_from_this<ViewAnimationStat
 
     void advanceInProcess(double timestamp);
 
-    void startInProcessTrack(Track &track, std::vector<animationKit::SpringAnimationState> running);
+    void startInProcessTrack(Track &track, std::vector<SpringState> running);
 
     static AnimatedValue resolved(const Track &track, const AnimatedValue &value);
 

@@ -7,6 +7,7 @@
 
 #include "Scene/BackdropLayer.h"
 #include "Scene/ImageContent.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Animation/ViewAnimation/ViewAnimation.h"
 #include "UiUi/Views/HomeGrabber/LumaDodgePillSettings.h"
 #include "UiUi/Views/View/View.h"
@@ -82,12 +83,12 @@ class LumaDodgePillView : public View {
     // Returns the suggested pill size clamped to availableSize.
     ipr::Size sizeThatFits(ipr::Size availableSize) const override;
 
-    // Plays two additive physical spring impulses (mass 1, stiffness 300, damping 13) of -2 pt and +2 pt
-    // separated by 0.2 s on the backdrop layer without mutating the view's model geometry.
+    // Plays a vertical spring bounce impulse on the backdrop layer without mutating the view's model
+    // geometry.
     void bounce();
 
     double presentedBounceOffsetY() const {
-        return bounceOffsetY_;
+        return bounceOffsetY_.value();
     }
 
     const LumaDodgePillStyleSettings &presentedStyleSettings() const {
@@ -136,8 +137,8 @@ class LumaDodgePillView : public View {
     LumaDodgePillStyleSettings presentedStyle_;
     double presentedOpacity_ = 0.0;
     std::optional<StyleAnimation> styleAnimation_;
-    std::optional<double> bounceStartTimestamp_;
-    double bounceOffsetY_ = 0.0;
+    SpringState bounceOffsetY_{0.0, Spring::fromResponse(0.35, 0.4)};
+    std::optional<double> bounceLastTimestamp_;
     std::function<void(LumaDodgePillView &)> backgroundLuminanceChangedHandler_;
 
     std::shared_ptr<ipr::BackdropLayer> backdropLayer_;

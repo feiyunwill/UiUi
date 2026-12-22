@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "UiUi/Animation/Spring.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Views/View/View.h"
 #include "Scene/BackdropLayer.h"
 #include "Scene/ColorMatrixFilter.h"
@@ -94,9 +94,7 @@ class ScrollEdgeEffectView final : public View {
     double replayHeight_ = 0;
     double transitionTimestamp_ = -1;
     // The visibility: the view's alpha, springing toward 0 or 1.
-    double visibility_ = 0;
-    double visibilityVelocity_ = 0;
-    double visibilityTarget_ = 0;
+    SpringState visibility_{0.0, Spring::fromResponse(0.35, 1.0)};
     double visibilityTimestamp_ = -1;
 };
 } // namespace uiui::detail

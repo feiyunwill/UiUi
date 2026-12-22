@@ -5,14 +5,14 @@
 
 #pragma once
 
-#include "Source/AnimationKit/LiquidMorphAnimation/LiquidMorphAnimation.h"
+#include "Source/Animation/Morph/LiquidMorphAnimation/LiquidMorphAnimation.h"
 #include "Source/Application/Internal/GlobalState.h"
 #include "Source/Glass/GlassGroupView/GlassGroupView.h"
 #include "Source/Glass/ViewGlass/ViewGlass.h"
 #include "Source/Menus/ContextMenu/Internal/ContextMenuLayoutArbiter/ContextMenuLayoutArbiter.h"
 #include "Source/Menus/ContextMenu/Internal/ListView.h"
 #include "Source/Menus/ContextMenuInteraction/Internal/GravityWellEffect/GravityWellEffect.h"
-#include "UiUi/Animation/Spring.h"
+#include "UiUi/Animation/SpringState.h"
 #include <functional>
 #include <optional>
 #include <vector>
@@ -61,8 +61,7 @@ struct ContextMenuSource {
     // The horizontal offset of a back button's menu from the group's leading edge; 0 for other items.
     double backButtonOffset = 0;
     // The view that draws the group's content, and the group's origin in its coordinates. The
-    // morph shows it through a portal that hides it in place, as AnimationKit's portal of the
-    // group's glass interaction view does.
+    // morph shows it through a portal that hides it in place.
     std::weak_ptr<View> groupContent;
     ipr::Point groupContentOrigin;
     // The tapped item's view: the pivot the group morphs into and the menu grows out of.
@@ -97,27 +96,8 @@ struct ContextMenuSource {
     std::function<void()> onPreviewAction;
 };
 
-// A value advanced by a spring, retaining velocity across target changes.
-struct SpringChannel {
-    double value = 0;
-    double velocity = 0;
-    double target = 0;
-
-    void reset(double position) {
-        value = target = position;
-        velocity = 0;
-    }
-
-    bool advance(const Spring &spring, double delta);
-
-    bool isSettled(double tolerance = 0.001) const;
-};
-
-// It hands the source group, the tapped item and the menu to AnimationKit's liquid morph, draws the glass
-// group the morph's SDF elements join, and runs stacked submenus, selection, hover, keyboard navigation
-// and dismissal. The touch that presented the menu continues into the receiver (it carries the action
-// scrubbing handoff recognizer, not the menu view's selection recognizers) and reaches the selection
-// recognizer by transfer.
+// Coordinates liquid morph presentation and dismissal between a source group and the menu,
+// drives glass contours, stacked submenus, selection, hover, keyboard navigation, and dismissal.
 class ContextMenuView final : public View {
     public:
     ContextMenuView(std::shared_ptr<Menu> menu, ContextMenuSource source);
@@ -261,15 +241,15 @@ class ContextMenuView final : public View {
         std::shared_ptr<glass::GlassGroupView> glass;
         std::shared_ptr<FlexInteraction> flex;
         // Submenu geometry springs: x, y, width and height, in resting window coordinates.
-        std::array<SpringChannel, 4> frame;
+        std::array<SpringState, 4> frame;
         // The parent row's highlight rectangle the submenu expands from, and its resting frame.
         ipr::Rect rowRect;
         ipr::Rect restRect;
-        SpringChannel opacity;
+        SpringState opacity;
         // The title's expansion from the parent's row, on its own spring.
-        SpringChannel title;
+        SpringState title;
         // Parent emphasis: scale about the attachment corner.
-        SpringChannel scale;
+        SpringState scale;
         bool closing = false;
     };
 
@@ -305,7 +285,7 @@ class ContextMenuView final : public View {
     // Installs the menu flex on a level's content; its glass follows the content's transform.
     void installFlex(Level &level);
 
-    // The source group, the menu and the tapped item as AnimationKit morph items.
+    // Configures morph items for the source group, expanded menu, and tapped pivot.
     void startMorph(bool expanding);
 
     // A menu whose source preview morphs into it stashes the source item, as laid out now, as the
@@ -388,7 +368,7 @@ class ContextMenuView final : public View {
     std::shared_ptr<glass::GlassGroupView> glass_;
     std::vector<Level> lists_;
     std::shared_ptr<LiquidMorphAnimationContext> morphContext_;
-    animationKit::LiquidMorphAnimation morph_;
+    morph::LiquidMorphAnimation morph_;
     // The resting menu content; shown through the morph while it runs.
     std::shared_ptr<View> contentHost_;
     std::shared_ptr<FlexInteractionDelegate> flexDelegate_;
@@ -409,10 +389,10 @@ class ContextMenuView final : public View {
     bool isRichPresentation_ = false;
     bool hasPreviewContent_ = false;
     bool expandedPreviewInstalled_ = false;
-    SpringChannel previewTransition_;
-    SpringChannel previewScaleChannel_;
-    SpringChannel previewShadowChannel_;
-    SpringChannel previewRadiusChannel_;
+    SpringState previewTransition_;
+    SpringState previewScaleChannel_;
+    SpringState previewShadowChannel_;
+    SpringState previewRadiusChannel_;
     ipr::Rect previewFrame_;
     ipr::Point previewCenter_;
     double previewScale_ = 1;
@@ -427,9 +407,8 @@ class ContextMenuView final : public View {
     glass::ResolvedGlass menuGlass_;
     glass::ResolvedGlass sourceGlass_;
     Subscription glassTintSubscription_;
-    // The morph glass's material progress from the menu's (0) to the group's (1), animated by the
-    // enclosing fluid spring block.
-    animationKit::SpringAnimationState glassMaterial_;
+    // The morph glass's material progress from the menu's (0) to the group's (1).
+    SpringState glassMaterial_;
     double elapsed_ = 0;
     double timestamp_ = -1;
     double unhighlightAt_ = -1;

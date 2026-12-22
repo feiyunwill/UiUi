@@ -4,7 +4,7 @@
 //
 
 #include "UiUi/Controllers/Transition/TransitionContext.h"
-#include "UiUi/Animation/Spring.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Controllers/Transition/AnimatedTransitioning.h"
 #include "UiUi/Controllers/Transition/TransitionCoordinator.h"
 #include "Source/Controllers/Transition/Internal/TransitionView.h"
@@ -198,18 +198,16 @@ bool TransitionContext::advance(double timestamp) {
         const bool continuing = state_ == TransitionState::Finishing || state_ == TransitionState::Cancelling;
         const auto spring = Spring::fromResponse(tracking ? .08 : .3, tracking || continuing ? .85 : 1);
         const double target = tracking ? *trackedNavigationProgress_ : endProgress_;
-        double value = progress_;
-        spring.update(value, navigationVelocity_, target, delta * (tracking ? 1 : speed_));
-        // End the spring and complete the transition once (target - value)^2 + (velocity * c/k)^2
-        // settles within 0.001^2.
-        const double distance = target - value;
-        const double scaledVelocity = navigationVelocity_ * (spring.damping() / spring.stiffness());
-        const bool settled = distance * distance + scaledVelocity * scaledVelocity <= .001 * .001;
-        applyProgress(settled ? target : value);
+        SpringState state(progress_, spring);
+        state.setVelocity(navigationVelocity_);
+        state.setTarget(target);
+        const bool moving = state.advance(delta * (tracking ? 1 : speed_), spring, SpringTolerance::standard());
+        navigationVelocity_ = state.velocity();
+        applyProgress(state.value());
         if (isCompleted() || revision != timelineRevision_) {
             return !isCompleted();
         }
-        if (settled) {
+        if (!moving) {
             navigationVelocity_ = 0;
             if (tracking) {
                 startTime_ = -1;

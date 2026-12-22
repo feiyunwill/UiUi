@@ -132,7 +132,7 @@ void TabBar::setSelectedIndex(size_t index, bool animated) {
         bindGesture();
     }
     selectedIndex_ = index;
-    targetX_ = itemCenter(index);
+    position_.setTarget(itemCenter(index));
     synchronizeSelection();
     if (!animated) {
         resetMotion();
@@ -295,7 +295,7 @@ void TabBar::layoutSubviews() {
         configured_ = true;
         layoutBounds_ = frame;
         cancelSelection(false);
-        targetX_ = selectedIndex_ ? itemCenter(*selectedIndex_) : 0;
+        position_.setTarget(selectedIndex_ ? itemCenter(*selectedIndex_) : 0);
         resetMotion();
     }
     updateMaterial();
@@ -315,8 +315,7 @@ void TabBar::updatePlatterGlass() {
 
 void TabBar::resetMotion() {
     releaseLensWhenNearTarget_ = false;
-    position_ = targetX_;
-    positionVelocity_ = 0;
+    position_.snap(position_.target());
     if (selectionLensView_) {
         selectionLensView_->forceUnliftWithoutAnimations();
     }
@@ -372,7 +371,7 @@ bool TabBar::acceptsTouch(const Touch &touch) const {
 
 void TabBar::requestLensRelease() {
     releaseLensWhenNearTarget_ = selectionLensView_ && selectionLensView_->isLifted();
-    if (releaseLensWhenNearTarget_ && std::abs(position_ - targetX_) < 8) {
+    if (releaseLensWhenNearTarget_ && std::abs(position_.value() - position_.target()) < 8) {
         releaseLensWhenNearTarget_ = false;
         selectionLensView_->setLifted(false);
     }
@@ -386,7 +385,7 @@ void TabBar::cancelSelection(bool animated) {
     if (animated) {
         requestLensRelease();
     }
-    targetX_ = selectedIndex_ ? itemCenter(*selectedIndex_) : 0;
+    position_.setTarget(selectedIndex_ ? itemCenter(*selectedIndex_) : 0);
     if (!animated) {
         resetMotion();
     } else {
@@ -442,7 +441,7 @@ void TabBar::handleSelection(ContinuousSelectionGestureRecognizer &recognizer) {
     const double width = itemWidth();
     const double minimum = platterFrame().origin.x + width / 2;
     const double maximum = std::max(minimum, platterFrame().origin.x + platterFrame().size.width - width / 2);
-    targetX_ = std::clamp(point->x + (0.5 - selectionAnchor_) * width, minimum, maximum);
+    position_.setTarget(std::clamp(point->x + (0.5 - selectionAnchor_) * width, minimum, maximum));
     setNeedsAnimationUpdate();
     if (state != GestureState::Ended) {
         return;
@@ -469,7 +468,7 @@ void TabBar::handleSelection(ContinuousSelectionGestureRecognizer &recognizer) {
         return;
     }
     selectedIndex_ = index;
-    targetX_ = itemCenter(*index);
+    position_.setTarget(itemCenter(*index));
     synchronizeSelection();
     const auto callback = selectionChanged_;
     if (delegate) {
@@ -486,7 +485,7 @@ void TabBar::updateMaterial() {
     }
     const double height = std::max(0.0, itemPlatterView_->bounds().size.height - 8);
     selectionLensView_->setLensGeometry(
-        {position_ - platterFrame().origin.x, platterFrame().size.height / 2},
+        {position_.value() - platterFrame().origin.x, platterFrame().size.height / 2},
         {itemWidth(), height},
         {itemWidth() + 16, height + 16}
     );
@@ -520,15 +519,14 @@ bool TabBar::advanceAnimations(double timestamp) {
     }
     animationTime_ = timestamp;
     const bool changed = selectionGesture_ && selectionGesture_->state() == GestureState::Changed;
-    Spring::fromResponse(changed ? 0.2 : 0.4, 0.85).update(position_, positionVelocity_, targetX_, dt);
+    constexpr SpringTolerance tabTolerance{0.001, 0.001};
+    const bool moving =
+        position_.advance(dt, Spring::fromResponse(changed ? 0.2 : 0.4, 0.85), tabTolerance);
     if (releaseLensWhenNearTarget_) {
         requestLensRelease();
     }
-    const bool settled =
-        !tracking_ && std::abs(position_ - targetX_) < 0.001 && std::abs(positionVelocity_) < 0.001;
+    const bool settled = !tracking_ && !moving;
     if (settled) {
-        position_ = targetX_;
-        positionVelocity_ = 0;
         animationTime_.reset();
     }
     updateMaterial();

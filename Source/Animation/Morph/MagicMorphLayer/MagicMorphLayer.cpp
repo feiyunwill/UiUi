@@ -3,12 +3,12 @@
 //  Copyright (c) 2026 ktiays. All rights reserved.
 //
 
-#include "Source/AnimationKit/MagicMorphLayer/MagicMorphLayer.h"
+#include "Source/Animation/Morph/MagicMorphLayer/MagicMorphLayer.h"
 #include "Scene/BlurFilter.h"
 #include "Scene/PortalLayer.h"
 #include <algorithm>
 
-namespace uiui::detail::animationKit {
+namespace uiui::detail::morph {
 namespace {
 ipr::Transform3D scaleTransform(double x, double y) {
     return ipr::Transform3D::scale(x, y);
@@ -31,8 +31,7 @@ void MagicMorphLayer::setContent(Transform &transform, const MorphContent &conte
         transform.portal->setHidesSourceLayer(content.hidesSource);
         transform.portal->setMatchesOpacity(true);
         transform.portal->setHidesSourceLayerInOtherPortals(false);
-        // AnimationKit's portal replays the item's own view; here the item is a rectangle of its
-        // source, so only that rectangle is replayed, and the destination's blur applies to it alone.
+        // Clip the portal to the item's rectangle so the destination blur applies to it alone.
         transform.clip->setFrame({0, 0, content.rect.size.width, content.rect.size.height});
     }
     if (content.layer) {
@@ -77,7 +76,6 @@ void MagicMorphLayer::update(
         transform.layer->setName("UiUi.MorphTransformLayer");
         transform.layer->setAnchorPoint({0.5, 0});
         transform.portal = std::make_shared<ipr::PortalLayer>();
-        // Allow the portal to participate in backdrop groups.
         transform.portal->setAllowsBackdropGroups(true);
         transform.blur = std::make_shared<ipr::BlurFilter>();
         transform.clip = std::make_shared<ipr::Layer>();
@@ -144,4 +142,4 @@ void MagicMorphLayer::clearContents() {
         setContent(transform, {});
     }
 }
-} // namespace uiui::detail::animationKit
+} // namespace uiui::detail::morph

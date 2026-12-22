@@ -5,7 +5,7 @@
 
 #pragma once
 #include "UiUi/Interactions/FlexInteraction/FlexUpdate.h"
-#include "UiUi/Animation/Spring.h"
+#include "UiUi/Animation/SpringState.h"
 #include <array>
 
 namespace uiui {
@@ -30,9 +30,11 @@ class FlexAnimation {
     bool isSettled() const;
 
     private:
-    std::array<double, 4> values_{1, 1, 0, 0};
-    std::array<double, 4> velocities_{};
-    std::array<double, 4> targets_{1, 1, 0, 0};
-    Spring spring_ = Spring::fromResponse(0.4, 1);
+    std::array<SpringState, 4> channels_{
+        SpringState{1.0, Spring::fromResponse(0.4, 1.0)},
+        SpringState{1.0, Spring::fromResponse(0.4, 1.0)},
+        SpringState{0.0, Spring::fromResponse(0.4, 1.0)},
+        SpringState{0.0, Spring::fromResponse(0.4, 1.0)},
+    };
 };
 } // namespace uiui

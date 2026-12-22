@@ -8,7 +8,7 @@
 #include <memory>
 #include <vector>
 
-namespace uiui::detail::animationKit {
+namespace uiui::detail::morph {
 // Opaque host-side handle identifying a morph item's view and container. Passed back to
 // MorphAnimationContext when arranging reparenting views.
 class MorphItemCoordinator {
@@ -29,4 +29,4 @@ class MorphAnimationContext {
 
     virtual void teardown() = 0;
 };
-} // namespace uiui::detail::animationKit
+} // namespace uiui::detail::morph

@@ -12,7 +12,7 @@
 
 namespace uiui::detail::contextMenu {
 namespace {
-const MorphableCoordinator *morphable(const animationKit::MorphItemCoordinator *item) {
+const MorphableCoordinator *morphable(const morph::MorphItemCoordinator *item) {
     return dynamic_cast<const MorphableCoordinator *>(item);
 }
 
@@ -60,8 +60,7 @@ std::shared_ptr<View> frontmostView(const std::vector<std::shared_ptr<View>> &vi
     return result;
 }
 
-const MorphableCoordinator *
-frontmostItem(const std::vector<const animationKit::MorphItemCoordinator *> &items) {
+const MorphableCoordinator *frontmostItem(const std::vector<const morph::MorphItemCoordinator *> &items) {
     std::vector<std::shared_ptr<View>> views;
     for (const auto *item : items) {
         if (const auto *coordinator = morphable(item)) {
@@ -103,7 +102,7 @@ LiquidMorphAnimationContext::~LiquidMorphAnimationContext() {
 }
 
 void LiquidMorphAnimationContext::configureMorphAnimationHierarchyIfNeeded(
-    const animationKit::MorphItemCoordinator *initialItem
+    const morph::MorphItemCoordinator *initialItem
 ) {
     if (container_->window()) {
         return;
@@ -124,7 +123,7 @@ void LiquidMorphAnimationContext::configureMorphAnimationHierarchyIfNeeded(
 }
 
 void LiquidMorphAnimationContext::configureReparentingView(
-    const std::vector<const animationKit::MorphItemCoordinator *> &items
+    const std::vector<const morph::MorphItemCoordinator *> &items
 ) {
     const auto *item = frontmostItem(items);
     const auto itemView = item ? item->view() : nullptr;

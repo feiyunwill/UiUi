@@ -28,20 +28,6 @@ ipr::Transform3D scaleTransform(double scale) {
     return transform;
 }
 
-bool advanceSpringChannel(
-    double &value, double &velocity, double target, double delta, double tolerance = 0.001
-) {
-    if (delta > 0) {
-        highlightSpring.update(value, velocity, target, delta);
-    }
-    if (std::abs(value - target) < tolerance && std::abs(velocity) < tolerance * 10) {
-        value = target;
-        velocity = 0;
-        return false;
-    }
-    return true;
-}
-
 ipr::CornerRadii lerpRadii(const ipr::CornerRadii &a, const ipr::CornerRadii &b, double t) {
     return {
         std::lerp(a.topLeft, b.topLeft, t),
@@ -204,11 +190,11 @@ void MorphingPlatterView::setHighlightProgress(double progress) {
     const double maxEdge = std::max(collapsedSize_.width, collapsedSize_.height);
     const double liftScale =
         maxEdge > 0 ? std::max((maxEdge + highlightGrowthPoints) / maxEdge, highlightMinimumScale) : 1.0;
-    scaleTarget_ = 1.0 + clamped * (liftScale - 1.0);
-    shadowTarget_ = std::clamp(clamped, 0.0, 1.0) * shadowMaxOpacity;
-    radiusTarget_ = std::clamp(clamped, 0.0, 1.0);
-    offsetXTarget_ = 0;
-    offsetYTarget_ = 0;
+    scale_.setTarget(1.0 + clamped * (liftScale - 1.0));
+    shadowOpacity_.setTarget(std::clamp(clamped, 0.0, 1.0) * shadowMaxOpacity);
+    radiusProgress_.setTarget(std::clamp(clamped, 0.0, 1.0));
+    offsetX_.setTarget(0.0);
+    offsetY_.setTarget(0.0);
     setNeedsAnimationUpdate();
 }
 
@@ -221,11 +207,11 @@ void MorphingPlatterView::setSecondaryHighlightState(double progress, ipr::Point
         tearDown();
         return;
     }
-    scaleTarget_ = 1.0;
-    shadowTarget_ = std::clamp(clamped, 0.0, 1.0) * secondaryHighlightShadowOpacity;
-    radiusTarget_ = std::clamp(clamped, 0.0, 1.0);
-    offsetXTarget_ = targetOffset.x;
-    offsetYTarget_ = targetOffset.y;
+    scale_.setTarget(1.0);
+    shadowOpacity_.setTarget(std::clamp(clamped, 0.0, 1.0) * secondaryHighlightShadowOpacity);
+    radiusProgress_.setTarget(std::clamp(clamped, 0.0, 1.0));
+    offsetX_.setTarget(targetOffset.x);
+    offsetY_.setTarget(targetOffset.y);
     setNeedsAnimationUpdate();
 }
 
@@ -242,11 +228,11 @@ void MorphingPlatterView::endHighlight(bool animated, std::function<void()> onFi
         return;
     }
     ending_ = true;
-    scaleTarget_ = 1.0;
-    shadowTarget_ = 0.0;
-    radiusTarget_ = 0.0;
-    offsetXTarget_ = 0.0;
-    offsetYTarget_ = 0.0;
+    scale_.setTarget(1.0);
+    shadowOpacity_.setTarget(0.0);
+    radiusProgress_.setTarget(0.0);
+    offsetX_.setTarget(0.0);
+    offsetY_.setTarget(0.0);
     setNeedsAnimationUpdate();
 }
 
@@ -259,13 +245,13 @@ PlatterHandoffState MorphingPlatterView::prepareForHandOff() {
     timestamp_ = -1;
     onFinish_ = {};
     return {
-        scale_,
-        scaleVelocity_,
-        std::clamp(shadowOpacity_, 0.0, 1.0),
-        shadowVelocity_,
-        std::clamp(radiusProgress_, 0.0, 1.0),
-        radiusVelocity_,
-        {offsetX_, offsetY_},
+        scale_.value(),
+        scale_.velocity(),
+        std::clamp(shadowOpacity_.value(), 0.0, 1.0),
+        shadowOpacity_.velocity(),
+        std::clamp(radiusProgress_.value(), 0.0, 1.0),
+        radiusProgress_.velocity(),
+        {offsetX_.value(), offsetY_.value()},
         lastSourceFrame_
     };
 }
@@ -276,8 +262,8 @@ void MorphingPlatterView::setPresentationAppearance(
     if (tornDown_) {
         return;
     }
-    shadowOpacity_ = std::clamp(shadowOpacity, 0.0, 1.0);
-    radiusProgress_ = std::clamp(radiusProgress, 0.0, 1.0);
+    shadowOpacity_.snap(std::clamp(shadowOpacity, 0.0, 1.0));
+    radiusProgress_.snap(std::clamp(radiusProgress, 0.0, 1.0));
     expansionProgress_ = std::clamp(expansionProgress, 0.0, 1.0);
     applyCornerRadiiAndShadow();
     layoutMorphingContents();
@@ -352,22 +338,22 @@ bool MorphingPlatterView::updateHighlightGeometry() {
     }
     setBounds({0, 0, collapsedSize_.width, collapsedSize_.height});
     setCenter(
-        {frame->origin.x + frame->size.width / 2 + offsetX_,
-         frame->origin.y + frame->size.height / 2 + offsetY_}
+        {frame->origin.x + frame->size.width / 2 + offsetX_.value(),
+         frame->origin.y + frame->size.height / 2 + offsetY_.value()}
     );
     layoutMorphingContents();
     return true;
 }
 
 void MorphingPlatterView::applyHighlightVisualState() {
-    setTransform(scaleTransform(std::max(0.01, scale_)));
+    setTransform(scaleTransform(std::max(0.01, scale_.value())));
     applyCornerRadiiAndShadow();
 }
 
 void MorphingPlatterView::applyCornerRadiiAndShadow() {
-    layer()->setShadowOpacity(static_cast<float>(std::clamp(shadowOpacity_, 0.0, 1.0)));
+    layer()->setShadowOpacity(static_cast<float>(std::clamp(shadowOpacity_.value(), 0.0, 1.0)));
     const ipr::CornerRadii collapsed =
-        lerpRadii(sourceRadii_, targetCollapsedRadii_, std::clamp(radiusProgress_, 0.0, 1.0));
+        lerpRadii(sourceRadii_, targetCollapsedRadii_, std::clamp(radiusProgress_.value(), 0.0, 1.0));
     const ipr::CornerRadii radii =
         expandedPreviewView_ ? lerpRadii(collapsed, expandedRadii_, std::clamp(expansionProgress_, 0.0, 1.0))
                              : collapsed;
@@ -422,11 +408,11 @@ bool MorphingPlatterView::advanceAnimations(double timestamp) {
     const double delta = timestamp_ < 0 ? 0 : std::clamp(timestamp - timestamp_, 0.0, 0.1);
     timestamp_ = timestamp;
     bool pending = false;
-    pending |= advanceSpringChannel(scale_, scaleVelocity_, scaleTarget_, delta, 0.0005);
-    pending |= advanceSpringChannel(shadowOpacity_, shadowVelocity_, shadowTarget_, delta, 0.001);
-    pending |= advanceSpringChannel(radiusProgress_, radiusVelocity_, radiusTarget_, delta, 0.001);
-    pending |= advanceSpringChannel(offsetX_, offsetXVelocity_, offsetXTarget_, delta, 0.05);
-    pending |= advanceSpringChannel(offsetY_, offsetYVelocity_, offsetYTarget_, delta, 0.05);
+    pending |= scale_.advance(delta, highlightSpring, {0.0005, 0.005});
+    pending |= shadowOpacity_.advance(delta, highlightSpring, SpringTolerance::standard());
+    pending |= radiusProgress_.advance(delta, highlightSpring, SpringTolerance::standard());
+    pending |= offsetX_.advance(delta, highlightSpring, {0.05, 0.5});
+    pending |= offsetY_.advance(delta, highlightSpring, {0.05, 0.5});
     updateHighlightGeometry();
     applyHighlightVisualState();
     if (!pending) {

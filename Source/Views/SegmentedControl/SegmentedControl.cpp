@@ -14,7 +14,7 @@
 #include "Source/Interactions/PointerInteraction/Internal/PointerGeometry.h"
 #include "UiUi/Interactions/PointerInteraction/PointerInteraction.h"
 #include "UiUi/Views/LiquidLens/LiquidLensView.h"
-#include "UiUi/Animation/Spring.h"
+#include "UiUi/Animation/SpringState.h"
 #include "Source/Animation/ViewAnimation/Internal/ViewAnimationState.h"
 #include "UiUi/Events/Event.h"
 #include "UiUi/Gestures/PanGestureRecognizer/PanGestureRecognizer.h"
@@ -22,7 +22,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numbers>
 #include <stdexcept>
 
 namespace uiui {
@@ -53,58 +52,7 @@ constexpr double selectionAnimationDuration = 0.2;
 constexpr double momentaryClearDelay = 0.2;
 
 constexpr double mostlyInsideMargin = 70;
-
-bool nearlyEqual(double a, double b) {
-    return std::abs(a - b) < 0.001;
-}
-
-// Spring-animated scalar that retargets smoothly by preserving its current value and velocity.
-struct IndicatorChannel {
-    double value = 0;
-    double velocity = 0;
-    double target = 0;
-    double response = centerResponse;
-    double dampingRatio = centerDampingRatio;
-
-    bool isSettled() const {
-        return nearlyEqual(value, target) && std::abs(velocity) < 0.001;
-    }
-
-    void animate(double next, double springResponse, double springDampingRatio, double impulse) {
-        const double frequency = 2 * std::numbers::pi / springResponse;
-        velocity += (next - target) * frequency * frequency * impulse;
-        target = next;
-        response = springResponse;
-        dampingRatio = springDampingRatio;
-    }
-
-    // A model change outside an animation: the presentation moves with the model and any running
-    // additive animation continues around it.
-    void assign(double next) {
-        value += next - target;
-        target = next;
-    }
-
-    void snap(double next) {
-        value = target = next;
-        velocity = 0;
-    }
-
-    bool advance(double dt) {
-        if (isSettled()) {
-            value = target;
-            velocity = 0;
-            return false;
-        }
-        Spring::fromResponse(response, dampingRatio).update(value, velocity, target, dt);
-        if (isSettled()) {
-            value = target;
-            velocity = 0;
-            return false;
-        }
-        return true;
-    }
-};
+constexpr SpringTolerance indicatorTolerance{0.001, 0.001};
 } // namespace
 
 struct SegmentedControl::Storage {
@@ -139,9 +87,9 @@ struct SegmentedControl::Storage {
     // Whether the selection indicator is currently visible.
     bool indicatorVisible_ = false;
     bool animationsDisabled_ = false;
-    IndicatorChannel centerX_;
-    IndicatorChannel width_;
-    IndicatorChannel height_;
+    SpringState centerX_{0.0, Spring::fromResponse(centerResponse, centerDampingRatio)};
+    SpringState width_{0.0, Spring::fromResponse(centerResponse, centerDampingRatio)};
+    SpringState height_{0.0, Spring::fromResponse(centerResponse, centerDampingRatio)};
     int valueChangedDeferral_ = 0;
     int pendingValueChanges_ = 0;
     const Event *deferredEvent_ = nullptr;
@@ -694,12 +642,14 @@ void SegmentedControl::updateAppearance() {
         s.lens_->setHidden(!s.indicatorVisible_);
     }
     if (s.indicatorVisible_) {
-        const ipr::Size size{std::max(0.0, s.width_.value), std::max(0.0, s.height_.value)};
+        const ipr::Size size{std::max(0.0, s.width_.value()), std::max(0.0, s.height_.value())};
         // The selection view's bounds are the whole lens geometry: its lifted size is set alongside
         // the lens's own lift, so the lens is given one size.
         // The lens's -bounds is the size last set alongside its lift, while the size shown animates.
-        s.lens_->setModelSize(ipr::Size{std::max(0.0, s.width_.target), std::max(0.0, s.height_.target)});
-        s.lens_->setLensGeometry({s.centerX_.value, bounds().size.height / 2}, size, size);
+        s.lens_->setModelSize(
+            ipr::Size{std::max(0.0, s.width_.target()), std::max(0.0, s.height_.target())}
+        );
+        s.lens_->setLensGeometry({s.centerX_.value(), bounds().size.height / 2}, size, size);
     }
     updatePointerPlatters();
 }
@@ -822,8 +772,8 @@ void SegmentedControl::setIndicatorSize(
 ) {
     auto &s = *storage_;
     if (spring && window()) {
-        s.width_.animate(size.width, spring->response, spring->dampingRatio, spring->retargetImpulse);
-        s.height_.animate(size.height, spring->response, spring->dampingRatio, spring->retargetImpulse);
+        s.width_.retarget(size.width, spring->response, spring->dampingRatio, spring->retargetImpulse);
+        s.height_.retarget(size.height, spring->response, spring->dampingRatio, spring->retargetImpulse);
         if (!hasPendingAnimations()) {
             s.timestamp_.reset();
         }
@@ -832,15 +782,15 @@ void SegmentedControl::setIndicatorSize(
         if (smoothDraggedWidth && window()) {
             // Smoothly retarget the lifted lens width with a critically damped 0.25-response spring
             // when dragging across segments of different widths, preserving current value and velocity.
-            s.width_.animate(size.width, 0.25, 1, 0);
+            s.width_.retarget(size.width, 0.25, 1, 0);
             if (!hasPendingAnimations()) {
                 s.timestamp_.reset();
             }
             setNeedsAnimationUpdate();
         } else {
-            s.width_.assign(size.width);
+            s.width_.shiftTarget(size.width);
         }
-        s.height_.assign(size.height);
+        s.height_.shiftTarget(size.height);
     }
     updateAppearance();
 }
@@ -892,7 +842,7 @@ void SegmentedControl::updateSelectionToSegment(
     };
     if (highlight) {
         const bool smoothDraggedWidth = s.selectionIndicatorDragged_ && s.lens_->isLifted() && !sameSegment &&
-                                        shouldAnimate && lifted.width != s.width_.target &&
+                                        shouldAnimate && lifted.width != s.width_.target() &&
                                         detail::ViewAnimationState::areAnimationsEnabled();
         s.lens_->setLifted(true, shouldAnimate, alongside(lifted, smoothDraggedWidth));
     } else {
@@ -905,13 +855,13 @@ void SegmentedControl::updateSelectionToSegment(
     }
     if (!shouldAnimate) {
         // A running center animation is retargeted; otherwise the center changes immediately.
-        if (s.centerX_.isSettled()) {
+        if (s.centerX_.isSettled(indicatorTolerance)) {
             s.centerX_.snap(x);
         } else {
-            s.centerX_.target = x;
+            s.centerX_.setTarget(x);
         }
     } else {
-        s.centerX_.animate(
+        s.centerX_.retarget(
             x, s.selectionIndicatorDragged_ ? draggedCenterResponse : centerResponse, centerDampingRatio, 0
         );
         if (!hasPendingAnimations()) {
@@ -921,8 +871,9 @@ void SegmentedControl::updateSelectionToSegment(
     }
     const auto &views = s.content_->segmentViews();
     const bool lensActive = !highlight && window() != nullptr &&
-                            (s.lens_->hasPendingAnimations() || !s.centerX_.isSettled() ||
-                             !s.width_.isSettled() || !s.height_.isSettled());
+                            (s.lens_->hasPendingAnimations() || !s.centerX_.isSettled(indicatorTolerance) ||
+                             !s.width_.isSettled(indicatorTolerance) ||
+                             !s.height_.isSettled(indicatorTolerance));
     if (lensActive) {
         s.lensAnimating_ = true;
         if (index < views.size()) {
@@ -1344,9 +1295,9 @@ void SegmentedControl::didMoveToWindow() {
     }
     s.timestamp_.reset();
     s.lensAnimating_ = false;
-    s.centerX_.snap(s.centerX_.target);
-    s.width_.snap(s.width_.target);
-    s.height_.snap(s.height_.target);
+    s.centerX_.snap(s.centerX_.target());
+    s.width_.snap(s.width_.target());
+    s.height_.snap(s.height_.target());
     if (s.content_) {
         for (const auto &view : s.content_->segmentViews()) {
             view->setAnimatingSelectionIndicator(false);
@@ -1369,7 +1320,8 @@ bool SegmentedControl::advanceAnimations(double timestamp) {
         clearSelectedSegment();
     }
     bool pending = false;
-    if (!s.centerX_.isSettled() || !s.width_.isSettled() || !s.height_.isSettled()) {
+    if (!s.centerX_.isSettled(indicatorTolerance) || !s.width_.isSettled(indicatorTolerance) ||
+        !s.height_.isSettled(indicatorTolerance)) {
         if (!s.timestamp_) {
             s.timestamp_ = timestamp;
         }
@@ -1378,9 +1330,9 @@ bool SegmentedControl::advanceAnimations(double timestamp) {
             return true;
         }
         s.timestamp_ = timestamp;
-        pending = s.centerX_.advance(dt);
-        pending = s.width_.advance(dt) || pending;
-        pending = s.height_.advance(dt) || pending;
+        pending = s.centerX_.advance(dt, indicatorTolerance);
+        pending = s.width_.advance(dt, indicatorTolerance) || pending;
+        pending = s.height_.advance(dt, indicatorTolerance) || pending;
         if (!pending) {
             s.timestamp_.reset();
         }

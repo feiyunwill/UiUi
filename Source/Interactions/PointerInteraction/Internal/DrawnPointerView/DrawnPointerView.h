@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "UiUi/Animation/Spring.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Colors/Color.h"
 #include "UiUi/Views/View/View.h"
 #include <optional>
@@ -47,23 +47,23 @@ class DrawnPointerView final : public View {
 
     // The presented values, for inspection: center, size, corner radius, scale and alpha.
     ipr::Point presentedCenter() const {
-        return {centerX_.value, centerY_.value};
+        return {centerX_.value(), centerY_.value()};
     }
 
     ipr::Size presentedSize() const {
-        return {width_.value, height_.value};
+        return {width_.value(), height_.value()};
     }
 
     double presentedCornerRadius() const {
-        return cornerRadius_.value;
+        return cornerRadius_.value();
     }
 
     double presentedAlpha() const {
-        return alpha_.value;
+        return alpha_.value();
     }
 
     double presentedScale() const {
-        return scale_.value;
+        return scale_.value();
     }
 
     // Whether a frame has presented the current mode since it was set.
@@ -79,24 +79,16 @@ class DrawnPointerView final : public View {
     bool advanceAnimations(double timestamp) override;
 
     private:
-    struct Channel {
-        double value = 0;
-        double velocity = 0;
-        double target = 0;
-
-        bool advance(const Spring &spring, double delta);
-    };
-
     void apply();
 
     Target target_;
-    Channel centerX_;
-    Channel centerY_;
-    Channel width_;
-    Channel height_;
-    Channel cornerRadius_;
-    Channel scale_;
-    Channel alpha_;
+    SpringState centerX_;
+    SpringState centerY_;
+    SpringState width_;
+    SpringState height_;
+    SpringState cornerRadius_;
+    SpringState scale_;
+    SpringState alpha_;
     std::optional<double> lastTimestamp_;
     unsigned framesInMode_ = 0;
     bool placed_ = false;

@@ -4,11 +4,32 @@
 //
 
 #include "UiUi/Animation/Spring.h"
+#include <algorithm>
+#include <cmath>
 #include <numbers>
 
 namespace uiui {
 namespace {
 constexpr double tau = 2 * std::numbers::pi;
+
+// Solves (1 + u) * exp(-u) = epsilon for u > 0 by bracketed bisection.
+double solveCriticalDimensionlessRoot(double epsilon) {
+    const auto residual = [&](double u) { return (1.0 + u) * std::exp(-u) - epsilon; };
+    double low = 0.0;
+    double high = 1.0;
+    while (residual(high) > 0.0 && high < 1e6) {
+        high *= 2.0;
+    }
+    for (int step = 0; step < 64; ++step) {
+        const double mid = 0.5 * (low + high);
+        if (residual(mid) > 0.0) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    return 0.5 * (low + high);
+}
 } // namespace
 
 Spring::Spring(double duration, double bounce) {
@@ -56,48 +77,48 @@ Spring Spring::fromPhysical(double mass, double stiffness, double damping, bool 
 }
 
 Spring Spring::fromSettlingDuration(double settlingDuration, double dampingRatio, double epsilon) {
-    const double ratio = std::clamp(dampingRatio, std::numeric_limits<double>::epsilon(), 1.0);
-    const double duration = std::clamp(settlingDuration, 0.01, 10.0);
-    const double sine = std::sqrt(1.0 - ratio * ratio);
-    const double dampedTime = duration * ratio;
-    const auto residual = [&](double omega) {
-        if (ratio >= 1.0) {
-            const double threshold = omega < 0.0 ? -epsilon : epsilon;
-            const double argument = duration * omega;
-            return std::exp(-argument) * (argument + 1.0) - threshold;
-        }
-        return epsilon - std::abs((ratio / sine) * std::exp(-dampedTime * omega));
-    };
-    const auto derivative = [&](double omega) {
-        if (ratio >= 1.0) {
-            return -duration * duration * omega * std::exp(-duration * omega);
-        }
-        return (ratio * ratio * duration / sine) * std::exp(-dampedTime * omega);
-    };
-    const auto findRoot = [&](double initialMultiplier, int maxIterations, double &result) {
-        double current = initialMultiplier / duration;
-        double previousStep = 0.0;
-        for (int step = 0; step < maxIterations; ++step) {
-            const double next = current - residual(current) / derivative(current);
-            result = next;
-            if (!std::isfinite(next)) {
-                return false;
-            }
-            if (step >= 2 && std::abs(next - current) <= epsilon) {
-                return previousStep <= epsilon * 1e5;
-            }
-            previousStep = current - next;
-            current = next;
-        }
-        return true;
-    };
-    double root = 0.0;
-    if (!findRoot(5.0, 12, root)) {
-        findRoot(1.0, 20, root);
+    return fromSettlingDuration(settlingDuration, dampingRatio, 0.0, epsilon);
+}
+
+Spring Spring::fromSettlingDuration(
+    double settlingDuration, double dampingRatio, double initialVelocity, double epsilon
+) {
+    const double duration = std::isnan(settlingDuration) ? 0.5 : std::clamp(settlingDuration, 1e-3, 60.0);
+    const double ratio = std::isnan(dampingRatio) ? 1.0 : std::clamp(dampingRatio, 1e-6, 100.0);
+    const double v0 = std::isfinite(initialVelocity) ? initialVelocity : 0.0;
+    const double eps = std::isnan(epsilon) ? 0.001 : std::clamp(epsilon, 1e-9, 0.5);
+
+    if (v0 == 0.0 && ratio < 1.0) {
+        const double sine = std::sqrt(1.0 - ratio * ratio);
+        const double omega =
+            std::max(1e-6, -std::log(std::min(eps * sine, 1.0 - 1e-12)) / (ratio * duration));
+        return Spring(omega * sine, omega * ratio, 1.0);
     }
-    const double decay = root * ratio;
-    const double omega = root * sine;
-    return Spring(omega, decay, 1.0);
+    if (v0 == 0.0 && ratio == 1.0) {
+        const double omega = solveCriticalDimensionlessRoot(eps) / duration;
+        return Spring(0.0, omega, 1.0);
+    }
+
+    const auto makeSpring = [&](double omega) { return Spring::fromResponse(tau / omega, ratio); };
+    const auto settling = [&](double omega) { return makeSpring(omega).settlingDuration(1.0, v0, eps); };
+
+    double high = std::max(1.0 / duration, std::abs(v0) / std::max(ratio, 1e-3));
+    for (int step = 0; step < 64 && settling(high) > duration; ++step) {
+        high *= 2.0;
+    }
+    double low = high * 0.5;
+    for (int step = 0; step < 64 && settling(low) < duration && low > 1e-9; ++step) {
+        low *= 0.5;
+    }
+    for (int step = 0; step < 64; ++step) {
+        const double mid = 0.5 * (low + high);
+        if (settling(mid) > duration) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    return makeSpring(0.5 * (low + high));
 }
 
 Spring Spring::smooth(double duration, double extraBounce) {

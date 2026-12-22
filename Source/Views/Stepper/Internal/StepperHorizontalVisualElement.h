@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Events/Timer/Timer.h"
 #include "UiUi/Views/Button/Button.h"
 #include "UiUi/Views/ImageView/ImageView.h"
@@ -188,10 +189,8 @@ class StepperHorizontalVisualElement final : public View {
     struct HighlightAnimationState {
         bool highlighted = false;
         bool animating = false;
-        double alpha = 0.0;
-        double alphaVelocity = 0.0;
-        double insetProgress = 1.0;
-        double insetVelocity = 0.0;
+        SpringState alpha{0.0, Spring::fromResponse(0.12, 2.0)};
+        SpringState insetProgress{1.0, Spring::fromResponse(0.28, 1.0)};
         double releaseDelay = 0.0;
     };
 

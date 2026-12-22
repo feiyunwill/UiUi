@@ -3,9 +3,9 @@
 //  Copyright (c) 2026 ktiays. All rights reserved.
 //
 
-#include "Source/AnimationKit/MorphAnimationSettings/MorphAnimationSettings.h"
+#include "Source/Animation/Morph/MorphAnimationSettings/MorphAnimationSettings.h"
 
-namespace uiui::detail::animationKit {
+namespace uiui::detail::morph {
 const MorphAnimationSettings &MorphAnimationSettings::standard() {
     static const MorphAnimationSettings settings;
     return settings;
@@ -14,4 +14,4 @@ const MorphAnimationSettings &MorphAnimationSettings::standard() {
 Spring MorphAnimationSettings::spring(const SpringParameters &parameters) const {
     return Spring::fromResponse(parameters.response * speed, parameters.dampingRatio);
 }
-} // namespace uiui::detail::animationKit
+} // namespace uiui::detail::morph

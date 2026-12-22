@@ -100,7 +100,6 @@ FluidSpring fluidSpring(int type) {
         case 1:
             return {0.85, 0.35};
         case 2:
-            // targetSmoothing 0.15 and projectionDeceleration 0.996 are not modelled.
             return {0.85, 0.4};
         default:
             return {0, 0};
@@ -202,22 +201,6 @@ class PortalView final : public View {
 };
 } // namespace
 
-bool SpringChannel::advance(const Spring &spring, double delta) {
-    if (delta > 0) {
-        spring.update(value, velocity, target, delta);
-    }
-    if (isSettled()) {
-        value = target;
-        velocity = 0;
-        return false;
-    }
-    return true;
-}
-
-bool SpringChannel::isSettled(double tolerance) const {
-    return std::abs(value - target) < tolerance && std::abs(velocity) < tolerance * 10;
-}
-
 class ContextMenuView::PanDelegate final : public ContextMenuPanControllerDelegate {
     public:
     explicit PanDelegate(ContextMenuView &owner) : owner_(&owner) {}
@@ -311,8 +294,7 @@ void ContextMenuView::buildHierarchy() {
     }
     glass_ = std::make_shared<glass::GlassGroupView>();
     menuView_->addSubview(glass_);
-    // AnimationKit installs its views in the shared container's kick view: the lensing layer, above the
-    // container's glass group.
+    // Install the morph lensing layer inside the shared container's kick view above its glass group.
     morphContext_->sharedAnimationContainerView()->kickView()->layer()->addSublayer(morph_.layer());
     contentHost_ = std::make_shared<View>();
     contentHost_->layer()->setName("ContextMenuContent");
@@ -329,8 +311,8 @@ void ContextMenuView::buildHierarchy() {
     root.host = contentHost_;
     root.clip = contentClip_;
     root.glass = glass_;
-    root.scale.reset(1);
-    root.opacity.reset(1);
+    root.scale.snap(1);
+    root.opacity.snap(1);
     contentClip_->addSubview(root.list);
     root.list->setDeferredElementHandler(relayout());
     installFlex(root);
@@ -497,7 +479,7 @@ ContextMenuView::~ContextMenuView() {
 
 double ContextMenuView::presentationProgress() const {
     if (usesBasicMorph()) {
-        return previewTransition_.value;
+        return previewTransition_.value();
     }
     return morphing_ ? morph_.progress() : (dismissed_ ? 0 : 1);
 }
@@ -646,7 +628,7 @@ void ContextMenuView::startMorph(bool expanding) {
     // that hides it. The presentation's group blob starts from the group's model size about its presented
     // centre, at its presented (flex) scale. Once the menu has begun to dismiss, the group is back at its
     // layout frame.
-    animationKit::MorphItem collapsed;
+    morph::MorphItem collapsed;
     const bool fromPresentedGroup = !dismissalStarted_ && source_.presentedGroupRect.size.width > 0;
     const auto &presented = fromPresentedGroup ? source_.presentedGroupRect : source_.groupRect;
     const auto presentedCenter = rectCenter(presented);
@@ -661,8 +643,6 @@ void ContextMenuView::startMorph(bool expanding) {
                           : 1;
     collapsed.cornerRadius = std::min(source_.groupRect.size.width, source_.groupRect.size.height) / 2;
     if (const auto group = source_.groupContent.lock()) {
-        // The view's outermost layer, which also holds the flex glow FlexInteraction adds as a private
-        // subview.
         collapsed.content = {
             group->outermostLayer(),
             {source_.groupContentOrigin.x,
@@ -675,27 +655,20 @@ void ContextMenuView::startMorph(bool expanding) {
             group, group->superview(), source_.groupReparentingContainer
         );
     }
-    animationKit::MorphItem expanded;
+    morph::MorphItem expanded;
     expanded.frame = menuFrame_;
     expanded.cornerRadius = metrics::cornerRadius;
     expanded.anchorY = hangsDown_ ? 0 : 1;
     expanded.content = {contentHost_->layer(), {0, 0, menuFrame_.size.width, menuFrame_.size.height}, true};
     expanded.coordinator = std::make_shared<MorphableCoordinator>(contentHost_, menuView_);
-    animationKit::MorphPivot pivot;
+    morph::MorphPivot pivot;
     pivot.frame = source_.itemRect;
     pivot.coordinator = collapsed.coordinator;
-    // The pivot only shapes the morph: neither pivot portal has a source, so the item is seen only
-    // through the group's portal.
     morph_.setContainerSize(bounds().size);
     morph_.setPointScale(traitCollection().displayScale);
-    // Run the morph using the presentation spring when expanding and dismissal spring when collapsing.
     const auto host = fluidSpring(expanding ? 0 : 1);
     morph_.morph(
-        collapsed,
-        expanded,
-        pivot,
-        expanding,
-        animationKit::SpringParameters{host.dampingRatio, host.response}
+        collapsed, expanded, pivot, expanding, morph::SpringParameters{host.dampingRatio, host.response}
     );
     morphing_ = true;
     // Every reparenting view's user interaction follows !isDismiss.
@@ -811,27 +784,29 @@ void ContextMenuView::present(bool animated) {
     hideSourcePreview();
     // Apply the presented menu layout immediately without animation before starting the morph.
     View::performWithoutAnimation([&] { contextMenuItemLayoutApply(presentedMenuLayout(), *menuView_); });
-    glassMaterial_.reset(0);
+    glassMaterial_.snap(0);
     if (usesBasicMorph()) {
-        previewTransition_.reset(animated ? 0 : 1);
-        previewTransition_.target = 1;
+        previewTransition_.snap(animated ? 0 : 1);
+        previewTransition_.setTarget(1);
         if (previewPlatter_) {
             const auto &handoff = source_.handedOffPlatterState;
-            previewScaleChannel_.reset(animated && hasPreviewContent_ ? handoff.scale : previewScale_);
-            previewScaleChannel_.velocity = animated && hasPreviewContent_ ? handoff.scaleVelocity : 0;
-            previewScaleChannel_.target = previewScale_;
-            previewShadowChannel_.reset(
+            previewScaleChannel_.snap(animated && hasPreviewContent_ ? handoff.scale : previewScale_);
+            previewScaleChannel_.setVelocity(animated && hasPreviewContent_ ? handoff.scaleVelocity : 0);
+            previewScaleChannel_.setTarget(previewScale_);
+            previewShadowChannel_.snap(
                 animated && hasPreviewContent_
                     ? handoff.shadowOpacity
                     : (hasPreviewContent_ ? MorphingPlatterView::shadowMaxOpacity : 0.0)
             );
-            previewShadowChannel_.velocity = animated && hasPreviewContent_ ? handoff.shadowVelocity : 0;
-            previewShadowChannel_.target = hasPreviewContent_ ? MorphingPlatterView::shadowMaxOpacity : 0.0;
-            previewRadiusChannel_.reset(
+            previewShadowChannel_.setVelocity(animated && hasPreviewContent_ ? handoff.shadowVelocity : 0);
+            previewShadowChannel_.setTarget(
+                hasPreviewContent_ ? MorphingPlatterView::shadowMaxOpacity : 0.0
+            );
+            previewRadiusChannel_.snap(
                 animated && hasPreviewContent_ ? handoff.radiusProgress : (hasPreviewContent_ ? 1.0 : 0.0)
             );
-            previewRadiusChannel_.velocity = animated && hasPreviewContent_ ? handoff.radiusVelocity : 0;
-            previewRadiusChannel_.target = hasPreviewContent_ ? 1.0 : 0.0;
+            previewRadiusChannel_.setVelocity(animated && hasPreviewContent_ ? handoff.radiusVelocity : 0);
+            previewRadiusChannel_.setTarget(hasPreviewContent_ ? 1.0 : 0.0);
         }
         if (flocker_) {
             flocker_->flock(animated);
@@ -897,33 +872,31 @@ void ContextMenuView::dismiss(DismissalReason, bool animated, std::function<void
         panController_->prepareForDismissal();
     }
     if (usesBasicMorph()) {
-        previewTransition_.target = 0;
+        previewTransition_.setTarget(0);
         if (pendingDismissVelocity_ > 0) {
             const double normalizedVelocity = std::clamp(pendingDismissVelocity_ / 300.0, 0.5, 10.0);
-            previewTransition_.velocity = std::min(previewTransition_.velocity, -normalizedVelocity);
+            previewTransition_.setVelocity(std::min(previewTransition_.velocity(), -normalizedVelocity));
             pendingDismissVelocity_ = 0;
         }
         if (previewPlatter_) {
-            previewScaleChannel_.target = 1.0;
-            previewShadowChannel_.target = 0.0;
-            previewRadiusChannel_.target = 0.0;
+            previewScaleChannel_.setTarget(1.0);
+            previewShadowChannel_.setTarget(0.0);
+            previewRadiusChannel_.setTarget(0.0);
         }
         if (flocker_) {
             flocker_->unflock(animated);
         }
     } else if (animated) {
-        // Dismissal ends at the center of the whole group; a running presentation reverses in place.
         for (size_t index = 1; index < lists_.size(); ++index) {
-            lists_[index].opacity.target = 0;
+            lists_[index].opacity.setTarget(0);
         }
         targetedPreviewForDismissalAnimation();
         startMorph(false);
         animateUsingFluidSpringWithType(FluidSpringType::Dismissal, [&] {
             contextMenuItemLayoutApply(dismissedMenuLayout(), *menuView_);
         });
-        // Animate the morph glass back to the source group's material in the same spring block.
         const auto spring = fluidSpring(static_cast<int>(FluidSpringType::Dismissal));
-        glassMaterial_.setTarget(1, spring.dampingRatio, spring.response);
+        glassMaterial_.retarget(1, spring.response, spring.dampingRatio);
     }
     if (alongside) {
         alongside();
@@ -973,8 +946,8 @@ void ContextMenuView::collapseSubmenusImmediately() {
     }
     if (!lists_.empty()) {
         auto &root = lists_.front();
-        root.scale.reset(1);
-        root.opacity.reset(1);
+        root.scale.snap(1);
+        root.opacity.snap(1);
         root.list->setConcealedElement(nullptr);
         root.list->setEmphasized(true);
         root.list->setUserInteractionEnabled(true);
@@ -1015,11 +988,13 @@ bool ContextMenuView::resumePresentation(std::shared_ptr<Menu> menu) {
     }
     if (usesBasicMorph()) {
         computeMenuFrame();
-        previewTransition_.target = 1;
+        previewTransition_.setTarget(1);
         if (previewPlatter_) {
-            previewScaleChannel_.target = previewScale_;
-            previewShadowChannel_.target = hasPreviewContent_ ? MorphingPlatterView::shadowMaxOpacity : 0.0;
-            previewRadiusChannel_.target = hasPreviewContent_ ? 1.0 : 0.0;
+            previewScaleChannel_.setTarget(previewScale_);
+            previewShadowChannel_.setTarget(
+                hasPreviewContent_ ? MorphingPlatterView::shadowMaxOpacity : 0.0
+            );
+            previewRadiusChannel_.setTarget(hasPreviewContent_ ? 1.0 : 0.0);
         }
         if (flocker_) {
             flocker_->flock(true);
@@ -1032,12 +1007,10 @@ bool ContextMenuView::resumePresentation(std::shared_ptr<Menu> menu) {
         targetedPreviewForDismissalAnimation();
         source_.presentedGroupRect = source_.groupRect;
         computeMenuFrame();
-        // When reversing a dismissing morph back into presentation, reapply the presented menu layout
-        // immediately without animation and continue active touches into the container.
         hideSourcePreview();
         View::performWithoutAnimation([&] { contextMenuItemLayoutApply(presentedMenuLayout(), *menuView_); });
         const auto spring = fluidSpring(static_cast<int>(FluidSpringType::Presentation));
-        glassMaterial_.setTarget(0, spring.dampingRatio, spring.response);
+        glassMaterial_.retarget(0, spring.response, spring.dampingRatio);
         startMorph(true);
     }
     becomeFirstResponder();
@@ -1104,12 +1077,11 @@ void ContextMenuView::layoutSubviews() {
     computeMenuFrame();
     if (previous.size != menuFrame_.size && lists_.size() > 1) {
         for (size_t index = 1; index < lists_.size(); ++index) {
-            lists_[index].frame[0].reset(menuFrame_.origin.x);
-            lists_[index].frame[2].reset(menuFrame_.size.width);
+            lists_[index].frame[0].snap(menuFrame_.origin.x);
+            lists_[index].frame[2].snap(menuFrame_.size.width);
         }
     }
     if (morphing_ && previous != menuFrame_) {
-        // The menu's size changed during the morph (a deferred element); the morph retargets.
         startMorph(!dismissing_);
     }
     morph_.setContainerSize(bounds().size);
@@ -1118,7 +1090,7 @@ void ContextMenuView::layoutSubviews() {
     }
     if (usesBasicMorph()) {
         if (previewPlatter_) {
-            previewScaleChannel_.target = dismissing_ ? 1.0 : previewScale_;
+            previewScaleChannel_.setTarget(dismissing_ ? 1.0 : previewScale_);
         }
         updatePreviewTransition();
     } else if (!dismissing_) {
@@ -1129,7 +1101,7 @@ void ContextMenuView::layoutSubviews() {
 }
 
 void ContextMenuView::updatePreviewTransition() {
-    const auto t = previewTransition_.value;
+    const auto t = previewTransition_.value();
     const auto panState = panController_ ? panController_->visualState() : PanVisualState{};
     const auto start = dismissedMenuLayout();
     auto layout = presentedMenuLayout();
@@ -1159,7 +1131,7 @@ void ContextMenuView::updatePreviewTransition() {
             std::lerp(origin.y, previewCenter_.y, t) + panState.platterOffset.y
         };
         const double platterScale =
-            std::max(0.01, previewScaleChannel_.value * panState.platterScaleMultiplier);
+            std::max(0.01, previewScaleChannel_.value() * panState.platterScaleMultiplier);
         if (previewPlatter_->hasExpandedPreview()) {
             const auto collapsedSize = previewPlatter_->collapsedSize();
             const auto expandedSize = layoutResult_.previewBoundsSize;
@@ -1171,7 +1143,7 @@ void ContextMenuView::updatePreviewTransition() {
             previewPlatter_->setCenter(platterCenter);
             previewPlatter_->setTransform(scaleTransform(platterScale));
             previewPlatter_->setPresentationAppearance(
-                previewShadowChannel_.value, previewRadiusChannel_.value, t
+                previewShadowChannel_.value(), previewRadiusChannel_.value(), t
             );
         } else {
             previewPlatter_->setBounds(
@@ -1180,7 +1152,7 @@ void ContextMenuView::updatePreviewTransition() {
             previewPlatter_->setCenter(platterCenter);
             previewPlatter_->setTransform(scaleTransform(platterScale));
             previewPlatter_->setPresentationAppearance(
-                previewShadowChannel_.value, previewRadiusChannel_.value, 0.0
+                previewShadowChannel_.value(), previewRadiusChannel_.value(), 0.0
             );
         }
         if (flocker_) {
@@ -1200,7 +1172,7 @@ void ContextMenuView::updateGlass() {
     }
     const auto &root = lists_.front();
     // The resting content, scaled about its attachment corner while a submenu covers it.
-    const double levelScale = root.scale.value;
+    const double levelScale = root.scale.value();
     const bool basicMorph = usesBasicMorph();
     const double displayedHeight =
         basicMorph ? std::max(1.0, menuView_->bounds().size.height) : menuFrame_.size.height;
@@ -1240,7 +1212,7 @@ void ContextMenuView::updateMorphGlass() {
     glass->setGaussianRadius(morph_.unionGaussianRadius());
     glass->setShapes({{shapes[0].rect, shapes[0].cornerRadius}, {shapes[1].rect, shapes[1].cornerRadius}});
     glass->setResolvedGlass(clampedOpacities(
-        glass::ResolvedGlass::interpolated(menuGlass_, sourceGlass_, glassMaterial_.presented())
+        glass::ResolvedGlass::interpolated(menuGlass_, sourceGlass_, glassMaterial_.value())
     ));
 }
 
@@ -1252,11 +1224,11 @@ bool ContextMenuView::advanceAnimations(double timestamp) {
     if (usesBasicMorph()) {
         const auto parameters = fluidSpring(dismissing_ ? 1 : 0);
         const auto spring = Spring::fromResponse(parameters.response, parameters.dampingRatio);
-        pending |= previewTransition_.advance(spring, delta);
+        pending |= previewTransition_.advance(delta, spring, SpringTolerance::standard());
         if (previewPlatter_) {
-            pending |= previewScaleChannel_.advance(spring, delta);
-            pending |= previewShadowChannel_.advance(spring, delta);
-            pending |= previewRadiusChannel_.advance(spring, delta);
+            pending |= previewScaleChannel_.advance(delta, spring, SpringTolerance::standard());
+            pending |= previewShadowChannel_.advance(delta, spring, SpringTolerance::standard());
+            pending |= previewRadiusChannel_.advance(delta, spring, SpringTolerance::standard());
         }
         if (panController_) {
             pending |= panController_->advance(delta);
@@ -1269,27 +1241,34 @@ bool ContextMenuView::advanceAnimations(double timestamp) {
     }
     if (morphing_) {
         pending |= morph_.advance(delta);
-        pending |= glassMaterial_.advance(delta, 0.001 * 0.001);
+        pending |= glassMaterial_.advance(delta, SpringTolerance::standard());
     }
     for (size_t index = 0; index < lists_.size(); ++index) {
         auto &level = lists_[index];
         const bool covered = index + 1 < lists_.size() && !lists_[index + 1].closing;
-        level.scale.target = covered ? parentScale : 1;
-        pending |= level.scale.advance(covered ? submenuSpring : submenuReturnSpring, delta);
+        level.scale.setTarget(covered ? parentScale : 1);
+        pending |= level.scale.advance(
+            delta, covered ? submenuSpring : submenuReturnSpring, SpringTolerance::standard()
+        );
         if (index > 0) {
             for (auto &value : level.frame) {
-                pending |= value.advance(level.closing ? submenuReturnSpring : submenuSpring, delta);
+                pending |= value.advance(
+                    delta, level.closing ? submenuReturnSpring : submenuSpring, SpringTolerance::standard()
+                );
             }
-            // The submenu's glass group fades alongside its geometry.
-            pending |= level.opacity.advance(level.closing ? submenuReturnSpring : submenuSpring, delta);
-            level.title.target = level.closing ? 0 : 1;
-            pending |=
-                level.title.advance(level.closing ? submenuTitleReturnSpring : submenuTitleSpring, delta);
+            pending |= level.opacity.advance(
+                delta, level.closing ? submenuReturnSpring : submenuSpring, SpringTolerance::standard()
+            );
+            level.title.setTarget(level.closing ? 0 : 1);
+            pending |= level.title.advance(
+                delta,
+                level.closing ? submenuTitleReturnSpring : submenuTitleSpring,
+                SpringTolerance::standard()
+            );
         }
     }
-    // Remove submenus whose collapse finished.
-    while (lists_.size() > 1 && lists_.back().closing && lists_.back().frame[3].isSettled(0.5) &&
-           lists_.back().opacity.isSettled(0.01)) {
+    while (lists_.size() > 1 && lists_.back().closing && lists_.back().frame[3].isSettled({0.5, 5.0}) &&
+           lists_.back().opacity.isSettled({0.01, 0.1})) {
         lists_.back().glass->removeFromSuperview();
         lists_.back().host->removeFromSuperview();
         lists_.pop_back();
@@ -1340,10 +1319,10 @@ bool ContextMenuView::advanceAnimations(double timestamp) {
 
 ipr::Rect ContextMenuView::displayedFrame(const Level &level) {
     return {
-        level.frame[0].value,
-        level.frame[1].value,
-        std::max(0.0, level.frame[2].value),
-        std::max(0.0, level.frame[3].value)
+        level.frame[0].value(),
+        level.frame[1].value(),
+        std::max(0.0, level.frame[2].value()),
+        std::max(0.0, level.frame[3].value())
     };
 }
 
@@ -1359,7 +1338,7 @@ void ContextMenuView::updateSubmenus() {
     for (size_t index = 1; index < lists_.size(); ++index) {
         auto &level = lists_[index];
         const auto frame = displayedFrame(level);
-        const double opacity = std::clamp(level.opacity.value, 0.0, 1.0);
+        const double opacity = std::clamp(level.opacity.value(), 0.0, 1.0);
         const double radius =
             std::min(metrics::cornerRadius, std::min(frame.size.width, frame.size.height) / 2);
         level.host->setBounds({0, 0, frame.size.width, frame.size.height});
@@ -1387,10 +1366,10 @@ void ContextMenuView::updateSubmenus() {
              menuFrame_.size.width,
              std::min(size.height, bounds().size.height)}
         );
-        level.list->setTitleExpansion(level.title.value, level.closing);
+        level.list->setTitleExpansion(level.title.value(), level.closing);
     }
     for (auto &level : lists_) {
-        const double covered = std::clamp((1 - level.scale.value) / (1 - parentScale), 0.0, 1.0);
+        const double covered = std::clamp((1 - level.scale.value()) / (1 - parentScale), 0.0, 1.0);
         level.list->setContentAlpha(1 - 0.5 * covered);
     }
 }
@@ -1422,7 +1401,7 @@ void ContextMenuView::pushSubmenu(const std::shared_ptr<Menu> &menu) {
     installFlex(level);
     // Row rectangles are in the parent list; convert through its host and scale.
     const auto origin = parent.list->convertPointToView({row->origin.x, row->origin.y}, shared_from_this());
-    const double parentLevelScale = parent.scale.value;
+    const double parentLevelScale = parent.scale.value();
     ipr::Rect start{
         (origin ? origin->x : menuFrame_.origin.x) + metrics::highlightInset,
         origin ? origin->y : menuFrame_.origin.y,
@@ -1439,14 +1418,14 @@ void ContextMenuView::pushSubmenu(const std::shared_ptr<Menu> &menu) {
     const std::array<double, 4> starts{start.origin.x, start.origin.y, start.size.width, start.size.height};
     const std::array<double, 4> targets{menuFrame_.origin.x, top, menuFrame_.size.width, height};
     for (size_t index = 0; index < 4; ++index) {
-        level.frame[index].reset(starts[index]);
-        level.frame[index].target = targets[index];
+        level.frame[index].snap(starts[index]);
+        level.frame[index].setTarget(targets[index]);
     }
     level.rowRect = start;
     level.restRect = {targets[0], targets[1], targets[2], targets[3]};
-    level.opacity.reset(0);
-    level.opacity.target = 1;
-    level.scale.reset(1);
+    level.opacity.snap(0);
+    level.opacity.setTarget(1);
+    level.scale.snap(1);
     parent.list->setHighlightedElement(nullptr);
     parent.list->setConcealedElement(menu);
     parent.list->setEmphasized(false);
@@ -1480,17 +1459,21 @@ void ContextMenuView::popSubmenu() {
         const auto origin =
             parent.list->convertPointToView({row->origin.x, row->origin.y}, shared_from_this());
         if (origin) {
-            level.frame[0].target = origin->x + metrics::highlightInset;
-            level.frame[1].target =
-                menuFrame_.origin.y + (origin->y - menuFrame_.origin.y) / parent.scale.value;
-            level.frame[2].target = row->size.width - 2 * metrics::highlightInset;
-            level.frame[3].target = row->size.height;
+            level.frame[0].setTarget(origin->x + metrics::highlightInset);
+            level.frame[1].setTarget(
+                menuFrame_.origin.y + (origin->y - menuFrame_.origin.y) / parent.scale.value()
+            );
+            level.frame[2].setTarget(row->size.width - 2 * metrics::highlightInset);
+            level.frame[3].setTarget(row->size.height);
             level.rowRect = {
-                level.frame[0].target, level.frame[1].target, level.frame[2].target, level.frame[3].target
+                level.frame[0].target(),
+                level.frame[1].target(),
+                level.frame[2].target(),
+                level.frame[3].target()
             };
         }
     }
-    level.opacity.target = 0;
+    level.opacity.setTarget(0);
     parent.list->setEmphasized(true);
     setNeedsAnimationUpdate();
     continueTouchesIntoMenuViewIfSelecting();

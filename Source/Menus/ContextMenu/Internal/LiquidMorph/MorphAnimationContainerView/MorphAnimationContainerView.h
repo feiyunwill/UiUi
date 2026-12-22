@@ -16,7 +16,7 @@ class GlassGroupView;
 namespace uiui::detail::contextMenu {
 // The window-level container a liquid morph draws into. It passes touches through, holds a position-
 // tracking view with a kick view inside it, and is never drawn in place: two ReparentingViews show it. The
-// kick view holds the morph's glass group (z −1, live) and AnimationKit's lensing layer above it.
+// kick view holds the morph's glass group (z −1, live) and the morph lensing layer above it.
 class MorphAnimationContainerView final : public View {
     public:
     static std::shared_ptr<MorphAnimationContainerView> create();

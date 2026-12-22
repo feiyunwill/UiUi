@@ -174,112 +174,6 @@ interpolate(const detail::AnimatedValue &from, const detail::AnimatedValue &to, 
     );
 }
 
-// Solves for the natural frequency of a unit-mass spring whose decay envelope reaches
-// the settling threshold at `duration`, accounting for normalized initial velocity.
-Spring springForDuration(double duration, double ratio, double velocity) {
-    constexpr double settlingThreshold = 0.001;
-    ratio = std::clamp(ratio, 1e-7, 1.0);
-    const double time = std::clamp(duration, 0.01, 10.0);
-    const double sine = std::sqrt(1.0 - ratio * ratio);
-    const double dampedTime = ratio * time;
-    const auto envelopeRatio = [&](double frequency) {
-        return (frequency * ratio - velocity) / (frequency * sine);
-    };
-    const auto residual = [&](double frequency) {
-        if (ratio >= 1.0) {
-            const double delta = frequency - velocity;
-            const double target = delta < 0.0 ? -settlingThreshold : settlingThreshold;
-            return (delta * time + 1.0) * std::exp(-time * frequency) - target;
-        }
-        return settlingThreshold - std::abs(std::exp(-dampedTime * frequency) * envelopeRatio(frequency));
-    };
-    const auto derivative = [&](double frequency) {
-        if (ratio >= 1.0) {
-            return (time * time) * (velocity - frequency) * std::exp(-frequency * time);
-        }
-        const double squared = frequency * frequency;
-        const double value = std::exp(-dampedTime * frequency) * envelopeRatio(frequency);
-        const double numerator =
-            velocity + frequency * (velocity * dampedTime) - squared * (ratio * ratio * time);
-        const double signedNumerator = value <= 0.0 ? numerator : -numerator;
-        return signedNumerator / (squared * sine * std::exp(frequency * dampedTime));
-    };
-    double frequency = 0.0;
-    const auto solve = [&](double initialMultiplier, int maxIterations) {
-        double current = initialMultiplier / time;
-        double previousStep = 0.0;
-        for (int iteration = 0; iteration < maxIterations; ++iteration) {
-            const double slope = derivative(current);
-            if (!std::isfinite(slope) || slope == 0.0) {
-                return false;
-            }
-            const double next = current - residual(current) / slope;
-            frequency = next;
-            if (!std::isfinite(next)) {
-                return false;
-            }
-            if (iteration >= 2 && std::abs(next - current) <= settlingThreshold) {
-                return previousStep <= 100.0;
-            }
-            previousStep = current - next;
-            current = next;
-        }
-        return true;
-    };
-    if (!solve(5.0, 12)) {
-        solve(1.0, 20);
-    }
-    if (!std::isfinite(frequency) || frequency == 0.0) {
-        throw std::invalid_argument("Spring parameters do not produce a finite decaying response");
-    }
-    return Spring::fromPhysical(1.0, frequency * frequency, 2.0 * ratio * std::abs(frequency));
-}
-
-double springDuration(const Spring &spring, double velocity) {
-    constexpr double settlingThreshold = 0.001;
-    const double logThreshold = -std::log(settlingThreshold);
-    const double naturalFrequency = std::sqrt(spring.stiffness() / spring.mass());
-    const double ratio = spring.damping() / (2.0 * std::sqrt(spring.stiffness() * spring.mass()));
-    if (ratio < 1.0) {
-        const double decay = naturalFrequency * ratio;
-        const double coefficient =
-            std::abs((decay - velocity) / (naturalFrequency * std::sqrt(1.0 - ratio * ratio)));
-        if (coefficient < 1e-7) {
-            return logThreshold / decay;
-        }
-        return std::max(-std::log(settlingThreshold / (coefficient + 1.0)) / decay, 0.0);
-    }
-    // Solve |1 + (w0 - v0) * t| * exp(-w0 * t) = settlingThreshold for the final settling time.
-    const double delta = naturalFrequency - velocity;
-    if (std::abs(delta) < 1e-12) {
-        return logThreshold / naturalFrequency;
-    }
-    double t = logThreshold / naturalFrequency;
-    if (delta < 0.0) {
-        const double zeroCrossing = -1.0 / delta;
-        const double lobePeak = zeroCrossing + 1.0 / naturalFrequency;
-        const double lobeHeight = std::abs(1.0 + delta * lobePeak) * std::exp(-naturalFrequency * lobePeak);
-        if (lobeHeight >= settlingThreshold) {
-            t = std::max(lobePeak + 1.0 / naturalFrequency, t);
-        } else {
-            t = std::min(t, zeroCrossing * 0.5);
-        }
-    }
-    for (int iteration = 0; iteration < 16; ++iteration) {
-        const double linear = 1.0 + delta * t;
-        if (linear == 0.0) {
-            break;
-        }
-        const double error = std::log(std::abs(linear)) - naturalFrequency * t + logThreshold;
-        const double slope = delta / linear - naturalFrequency;
-        if (std::abs(error) < 1e-12 || slope == 0.0) {
-            break;
-        }
-        t = std::max(0.0, t - error / slope);
-    }
-    return t;
-}
-
 double springProgress(const Spring &spring, double velocity, double time) {
     return spring.value(1.0, velocity, time);
 }
@@ -455,7 +349,7 @@ ViewAnimation View::animate(
     if (!std::isfinite(initialSpringVelocity)) {
         throw std::invalid_argument("Spring velocity must be finite");
     }
-    const auto spring = springForDuration(duration, dampingRatio, initialSpringVelocity);
+    const auto spring = Spring::fromSettlingDuration(duration, dampingRatio, initialSpringVelocity, 0.001);
     return ViewAnimation(
         detail::ViewAnimationState::capture(
             duration, delay, options, spring, initialSpringVelocity, animations, std::move(completion)
@@ -479,10 +373,9 @@ ViewAnimation View::animateSpring(
     if (!std::isfinite(initialSpringVelocity)) {
         throw std::invalid_argument("Spring velocity must be finite");
     }
-    const Spring parameters(std::max(springDuration, 0.001), bounce);
-    const auto spring = parameters;
+    const Spring spring(std::max(springDuration, 0.001), bounce);
     // Perceptual duration describes the spring, not its physical settling time.
-    double settling = uiui::springDuration(spring, initialSpringVelocity);
+    double settling = spring.settlingDuration(1.0, initialSpringVelocity, 0.001);
     if (!std::isfinite(settling) || settling <= 0) {
         settling = springDuration;
     }
@@ -510,7 +403,7 @@ ViewAnimation animateUsingSpringBehavior(
     const std::function<void()> &animations,
     ViewAnimation::Completion completion
 ) {
-    // `tracking` selects AnimationKit's tracking spring parameters, which UiUi does not model.
+    // Tracking mode is accepted for API compatibility and currently shares the same spring behavior.
     (void)tracking;
     return detail_animateInProcess(
         ViewAnimationState::captureInProcess(
@@ -866,24 +759,22 @@ std::shared_ptr<ViewAnimationState> ViewAnimationState::captureInProcess(
     return state;
 }
 
-void ViewAnimationState::startInProcessTrack(
-    Track &track, std::vector<animationKit::SpringAnimationState> running
-) {
+void ViewAnimationState::startInProcessTrack(Track &track, std::vector<SpringState> running) {
     const auto view = track.view_.lock();
     const double scale =
         view && view->traitCollection().displayScale > 0 ? view->traitCollection().displayScale : 1;
-    const double pixel = animationKit::settling::scaledFloat(scale);
+    const auto pixel = SpringTolerance::pixel(scale);
     switch (track.property_) {
         case AnimatedProperty::Alpha:
         case AnimatedProperty::BackgroundColor:
-            track.epsilonSquared_ = 0.01 * 0.01;
+            track.tolerance_ = SpringTolerance::colorChannel();
             break;
         case AnimatedProperty::Transform:
-            track.epsilonSquared_ = pixel;
-            track.transformEpsilonSquared_ = 0.001 * 0.001;
+            track.tolerance_ = pixel;
+            track.transformTolerance_ = SpringTolerance::standard();
             break;
         default:
-            track.epsilonSquared_ = pixel;
+            track.tolerance_ = pixel;
             break;
     }
     const auto from = components(resolved(track, track.from_));
@@ -896,11 +787,11 @@ void ViewAnimationState::startInProcessTrack(
     }
     if (track.property_ == AnimatedProperty::Transform && !to.empty()) {
         // The shortest turn from the presented rotation.
-        const double current = running[0].presented();
+        const double current = running[0].value();
         to[0] = current + std::remainder(to[0] - current, 2 * std::numbers::pi);
     }
     for (size_t index = 0; index < to.size(); ++index) {
-        running[index].setTarget(to[index], dampingRatio_, response_);
+        running[index].retarget(to[index], response_, dampingRatio_);
     }
     track.springs_ = std::move(running);
 }
@@ -923,9 +814,9 @@ void ViewAnimationState::advanceInProcess(double timestamp) {
         for (size_t index = 0; index < track.springs_.size(); ++index) {
             const bool rotationOrScale = track.property_ == AnimatedProperty::Transform && index < 4;
             moving |= track.springs_[index].advance(
-                dt, rotationOrScale ? track.transformEpsilonSquared_ : track.epsilonSquared_
+                dt, rotationOrScale ? track.transformTolerance_ : track.tolerance_
             );
-            presented.push_back(track.springs_[index].presented());
+            presented.push_back(track.springs_[index].value());
         }
         if (!running_) {
             return;
@@ -1057,7 +948,7 @@ void ViewAnimationState::record(View &view, AnimatedProperty property, AnimatedV
             from = *model;
         }
     }
-    std::vector<animationKit::SpringAnimationState> running;
+    std::vector<SpringState> running;
     for (;;) {
         // An additive animation runs beside the running ones; any other replaces them. A completion run
         // by a replacement can start another animation of the property, so the search starts over.

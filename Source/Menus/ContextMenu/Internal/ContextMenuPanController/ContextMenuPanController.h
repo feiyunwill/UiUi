@@ -6,7 +6,7 @@
 #pragma once
 
 #include "Scene/Layer.h"
-#include "UiUi/Animation/Spring.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Gestures/PanGestureRecognizer/PanGestureRecognizer.h"
 #include <functional>
 #include <memory>
@@ -92,14 +92,6 @@ class ContextMenuPanController final : public GestureRecognizerDelegate,
     ) override;
 
     private:
-    struct Channel {
-        double value = 0;
-        double velocity = 0;
-        double target = 0;
-
-        bool advance(const Spring &spring, double delta, double tolerance = 0.001);
-    };
-
     ContextMenuPanController(ContextMenuPanControllerDelegate *delegate);
 
     void attachToView(const std::shared_ptr<View> &containerView);
@@ -116,10 +108,10 @@ class ContextMenuPanController final : public GestureRecognizerDelegate,
     bool dragging_ = false;
     bool dismissing_ = false;
 
-    Channel offsetX_{0, 0, 0};
-    Channel offsetY_{0, 0, 0};
-    Channel scaleMultiplier_{1.0, 0, 1.0};
-    Channel menuCollapse_{0, 0, 0};
+    SpringState offsetX_{0.0};
+    SpringState offsetY_{0.0};
+    SpringState scaleMultiplier_{1.0};
+    SpringState menuCollapse_{0.0};
 };
 
 } // namespace uiui::detail::contextMenu

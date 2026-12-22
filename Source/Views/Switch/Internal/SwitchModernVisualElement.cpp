@@ -361,7 +361,7 @@ void SwitchModernVisualElement::transitionKnobToPressed(bool pressed, bool on, b
         return;
     }
     // A pressed knob follows the pan from the side it started on; a released one rests on its value's side.
-    knobPositionTarget_ =
+    const double target =
         pressed ? knobPositionAdjusted(
                       true,
                       startedOn_,
@@ -370,10 +370,10 @@ void SwitchModernVisualElement::transitionKnobToPressed(bool pressed, bool on, b
                   )
                 : knobPositionOn(on, false);
     if (animated) {
+        knobPosition_.setTarget(target);
         switchToStaticMode(false);
     } else {
-        knobPosition_ = knobPositionTarget_;
-        knobVelocity_ = 0;
+        knobPosition_.snap(target);
     }
     // The lens's completion returns the well to static mode when its lift animation finishes; UiUi's lens
     // reports no completion, so the well's own animation does.
@@ -394,16 +394,10 @@ void SwitchModernVisualElement::transitionWellViewToPressed(bool, bool on, bool 
         // A spring animation from the presented position, with no initial velocity, replaces any running
         // one, whose completion then reports that it did not finish (and so changes nothing).
         const Spring spring = wellSpring(on);
-        wellPositionAnimation_ = WellPositionAnimation{
-            wellImagePosition_.x,
-            presented.x,
-            0,
-            0,
-            spring.mass(),
-            spring.stiffness(),
-            spring.damping(),
-            spring.settlingDuration(1.0, 0.0, 0.001)
-        };
+        SpringState state(presented.x, spring);
+        state.setTarget(wellImagePosition_.x);
+        wellPositionAnimation_ =
+            WellPositionAnimation{state, 0.0, spring.settlingDuration(1.0, 0.0, 0.001)};
         setNeedsAnimationUpdate();
     } else {
         // Non-animated updates set the model position directly while leaving any active animation intact.
@@ -414,7 +408,7 @@ void SwitchModernVisualElement::transitionWellViewToPressed(bool, bool on, bool 
 
 ipr::Point SwitchModernVisualElement::wellImagePresentedPosition() const {
     if (wellPositionAnimation_) {
-        return {wellPositionAnimation_->position, wellImagePosition_.y};
+        return {wellPositionAnimation_->position.value(), wellImagePosition_.y};
     }
     return wellImagePosition_;
 }
@@ -475,7 +469,7 @@ void SwitchModernVisualElement::updateAppearance() {
     }
     if (knobView_) {
         knobView_->setTintColor(on_ ? effectiveOnTintColor() : effectiveTintColor());
-        knobView_->setLensGeometry({knobPosition_, knobCenterY}, knobRestingSize, knobPressedSize);
+        knobView_->setLensGeometry({knobPosition_.value(), knobCenterY}, knobRestingSize, knobPressedSize);
     }
 }
 
@@ -483,8 +477,7 @@ void SwitchModernVisualElement::didMoveToWindow() {
     View::didMoveToWindow();
     // Presentation values do not survive leaving the render tree: the knob and the well show their
     // model values.
-    knobPosition_ = knobPositionTarget_ = knobPositionOn(on_, false);
-    knobVelocity_ = 0;
+    knobPosition_.snap(knobPositionOn(on_, false));
     timestamp_.reset();
     knobView_->forceUnliftWithoutAnimations();
     if (wellPositionAnimation_) {
@@ -500,12 +493,11 @@ bool SwitchModernVisualElement::advanceAnimations(double timestamp) {
     }
     const double dt = timestamp_ ? timestamp - *timestamp_ : 0;
     timestamp_ = timestamp;
-    Spring::fromResponse(0.3, 1).update(knobPosition_, knobVelocity_, knobPositionTarget_, dt);
+    const bool knobMoving = knobPosition_.advance(dt, SpringTolerance::precise());
     if (auto &animation = wellPositionAnimation_) {
         const double step = std::min(dt, animation->duration - animation->elapsed);
         if (step > 0) {
-            Spring::fromPhysical(animation->mass, animation->stiffness, animation->damping)
-                .update(animation->position, animation->velocity, animation->toValue, step);
+            animation->position.advance(step, {0.0, 0.0});
         }
         animation->elapsed += dt;
         if (animation->elapsed >= animation->duration) {
@@ -514,13 +506,7 @@ bool SwitchModernVisualElement::advanceAnimations(double timestamp) {
             animationDidStop(true);
         }
     }
-    const bool knobMoving =
-        std::abs(knobPosition_ - knobPositionTarget_) > 0.0001 || std::abs(knobVelocity_) > 0.001;
     const bool pending = pressed_ || knobMoving || wellPositionAnimation_.has_value();
-    if (!knobMoving) {
-        knobPosition_ = knobPositionTarget_;
-        knobVelocity_ = 0;
-    }
     if (!pending) {
         timestamp_.reset();
     }

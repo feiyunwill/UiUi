@@ -26,6 +26,11 @@ double rubberBandOffsetWithoutDecorationForOffset(
 double
 offsetWithoutDecorationForRubberBandOffset(double offset, double maxOffset, double minOffset, double range);
 
+// Initial bounce-back velocity (points per millisecond) when a drag ends past an edge, following
+// fluid-scroll's SpringBack release rule: adds `-overflow / 100` to outward velocity and replaces
+// inward or zero velocity with `-overflow / 100`. Leaves velocity unchanged inside [minOffset, maxOffset].
+double bounceReleaseVelocityForOffset(double offset, double velocity, double minOffset, double maxOffset);
+
 // One deceleration step without bounces, the travel scaled by the fast-scroll multiplier; the offset stops
 // at the ends.
 void getStandardDecelerationOffset(
@@ -40,9 +45,10 @@ void getStandardDecelerationOffset(
 );
 
 // One deceleration step with bounces. Inside the range the travel is scaled by the fast-scroll multiplier;
-// a step that crosses an end is split at the crossing and the rest resisted outside. Running outside, or
-// ending at least half a point outside, ends the fast-scroll acceleration. Returns whether the offset ends
-// at least half a point outside the range.
+// a step that crosses an end is split at the crossing and the rest advances under a critically damped
+// boundary spring (response 0.575 s, matching fluid-scroll's SpringBack). Running outside, or ending
+// at least half a point outside, ends the fast-scroll acceleration. Returns whether the offset ends at
+// least half a point outside the range.
 bool getBouncingDecelerationOffset(
     double &offset,
     double timeInterval,
@@ -56,10 +62,10 @@ bool getBouncingDecelerationOffset(
     double &fastScrollMultiplier
 );
 
-// Each axis springs toward its page once per whole millisecond, quantized to `accuracy` (the screen
-// scale), a stalled offset moving one pixel. An axis finishes on its page when it settles near it, or when
-// it crosses the page in its direction slower than 0.1 points per millisecond; finishing clears the
-// direction. Returns whether both axes finished.
+// Each axis advances toward its page under a critically damped spring over `timeInterval` milliseconds.
+// An axis finishes on its page when it settles within half a pixel at `accuracy` (the display scale) with
+// low residual speed, or when it crosses the page in its direction slower than 0.1 points per millisecond;
+// finishing clears the direction. Returns whether both axes finished.
 bool getPagingDecelerationOffset(
     ipr::Point &offset,
     double timeInterval,
@@ -67,8 +73,6 @@ bool getPagingDecelerationOffset(
     ipr::Point pageDecelerationTarget,
     PagingDirection &horizontalDirection,
     PagingDirection &verticalDirection,
-    double pagingSpringPull,
-    double pagingFriction,
     double accuracy
 );
 

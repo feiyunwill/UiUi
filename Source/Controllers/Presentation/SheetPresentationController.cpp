@@ -30,7 +30,7 @@ double lerp(double t, double from, double to) {
 
 constexpr double defaultSheetMass = 3.0;
 constexpr double defaultSheetStiffness = 1000.0;
-constexpr double curveSevenDuration = 0.5;
+constexpr double sheetTransitionDuration = 0.5;
 
 double sheetSpringResponse() {
     static const double response = 2.0 * std::numbers::pi / std::sqrt(defaultSheetStiffness / defaultSheetMass);
@@ -41,9 +41,9 @@ Spring sheetSpring(double dampingRatio = 1.0) {
     return Spring::fromResponse(sheetSpringResponse(), dampingRatio);
 }
 
-double curveSeven(double fraction) {
+double sheetTransitionProgress(double fraction) {
     const double omega = std::sqrt(defaultSheetStiffness / defaultSheetMass);
-    const double t = curveSevenDuration * std::clamp(fraction, 0.0, 1.0);
+    const double t = sheetTransitionDuration * std::clamp(fraction, 0.0, 1.0);
     return fraction >= 1.0 ? 1.0 : 1.0 - std::exp(-omega * t) * (1.0 + omega * t);
 }
 
@@ -94,7 +94,8 @@ struct SheetAppearance {
     }
 };
 
-// Built-in cover-vertical sheet transition moving between dismissed and presented layouts along curve 7.
+// Built-in cover-vertical sheet transition moving between dismissed and presented layouts on a critically
+// damped spring.
 class SheetTransitionAnimator final : public AnimatedTransitioning {
     public:
     SheetTransitionAnimator(std::weak_ptr<SheetPresentationController> sheet, bool presenting)
@@ -248,7 +249,7 @@ double SheetTransitionAnimator::transitionDuration(const TransitionContext &) co
         const auto &settle = *sheet->state_->dismissSettle;
         return settle.spring.settlingDuration(1, settle.velocity, 0.001);
     }
-    return curveSevenDuration;
+    return sheetTransitionDuration;
 }
 
 void SheetTransitionAnimator::animateTransition(const std::shared_ptr<TransitionContext> &context) {
@@ -258,7 +259,7 @@ void SheetTransitionAnimator::animateTransition(const std::shared_ptr<Transition
         return;
     }
     // A dismissal released by a drag into the dismiss detent continues from the drag's offset on the
-    // settle spring; any other presentation or dismissal follows curve 7.
+    // settle spring; any other presentation or dismissal follows the default critically damped sheet spring.
     const auto settle = sheet->state_->dismissSettle;
     const double duration = transitionDuration(*context);
     sheet->beginTransition(presenting_);
@@ -266,7 +267,7 @@ void SheetTransitionAnimator::animateTransition(const std::shared_ptr<Transition
     context->animate(duration, [weakSheet, settle, duration](double progress) {
         if (const auto sheet = weakSheet.lock()) {
             const double fraction = settle ? settle->spring.value(1.0, settle->velocity, progress * duration)
-                                           : curveSeven(progress);
+                                           : sheetTransitionProgress(progress);
             sheet->applyTransitionProgress(progress >= 1 ? 1 : fraction);
         }
     });

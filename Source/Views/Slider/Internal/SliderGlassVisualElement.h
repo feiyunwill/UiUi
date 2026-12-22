@@ -6,7 +6,7 @@
 #pragma once
 
 #include "Source/Views/Slider/Internal/SliderDataModel.h"
-#include "UiUi/Animation/Spring.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Feedback/ImpactFeedbackGenerator/ImpactFeedbackGenerator.h"
 #include "UiUi/Gestures/LongPressGestureRecognizer/LongPressGestureRecognizer.h"
 #include "UiUi/Gestures/PanGestureRecognizer/PanGestureRecognizer.h"
@@ -62,15 +62,15 @@ class SliderGlassVisualElement final : public View, public GestureRecognizerDele
     }
 
     bool isAnimatingValue() const {
-        return valueSpring_.isAnimating();
+        return !valueSpring_.isSettled(SpringTolerance::fine());
     }
 
     double presentationNormalizedValue() const {
-        return valueSpring_.value_;
+        return valueSpring_.value();
     }
 
     double presentationPressScale() const {
-        return pressScaleSpring_.value_;
+        return pressScaleSpring_.value();
     }
 
     std::shared_ptr<const Image> currentThumbImage() const;
@@ -134,43 +134,6 @@ class SliderGlassVisualElement final : public View, public GestureRecognizerDele
     bool advanceAnimations(double timestamp) override;
 
     private:
-    struct ScalarSpring {
-        double value_ = 0.0;
-        double velocity_ = 0.0;
-        double target_ = 0.0;
-        Spring spring_ = Spring::fromResponse(0.4, 0.8);
-
-        bool isAnimating() const {
-            return std::abs(value_ - target_) > 1e-5 || std::abs(velocity_) > 1e-4;
-        }
-
-        void snap(double next) {
-            value_ = next;
-            target_ = next;
-            velocity_ = 0.0;
-        }
-
-        void retarget(double next, double response, double dampingRatio) {
-            target_ = next;
-            spring_ = Spring::fromResponse(response, dampingRatio);
-        }
-
-        bool advance(double dt) {
-            if (!isAnimating()) {
-                value_ = target_;
-                velocity_ = 0.0;
-                return false;
-            }
-            spring_.update(value_, velocity_, target_, dt);
-            if (!isAnimating()) {
-                value_ = target_;
-                velocity_ = 0.0;
-                return false;
-            }
-            return true;
-        }
-    };
-
     void initSubviews();
 
     void updateColorsAndThumbAppearance();
@@ -206,8 +169,8 @@ class SliderGlassVisualElement final : public View, public GestureRecognizerDele
     std::shared_ptr<PanGestureRecognizer> pan_;
     std::shared_ptr<ImpactFeedbackGenerator> feedbackGenerator_;
 
-    ScalarSpring valueSpring_;
-    ScalarSpring pressScaleSpring_;
+    SpringState valueSpring_{0.0, Spring::fromResponse(0.4, 0.8)};
+    SpringState pressScaleSpring_{1.0, Spring::fromResponse(0.4, 0.8)};
     std::optional<double> animationTimestamp_;
 
     double panTarget_ = 0.0;

@@ -7,6 +7,7 @@
 
 #include "Scene/Layer.h"
 #include "Source/Menus/ContextMenuInteraction/Internal/GravityWellEffect/GravityWellEffect.h"
+#include "UiUi/Animation/SpringState.h"
 #include <memory>
 #include <vector>
 
@@ -46,7 +47,7 @@ class ContextMenuFlocker final {
     }
 
     double flockProgress() const {
-        return progress_;
+        return progress_.value();
     }
 
     void tearDown();
@@ -73,9 +74,7 @@ class ContextMenuFlocker final {
     std::vector<FlockedItem> items_;
     std::shared_ptr<View> badgeContainer_;
     std::shared_ptr<Label> badgeLabel_;
-    double progress_ = 0;
-    double progressVelocity_ = 0;
-    double progressTarget_ = 0;
+    SpringState progress_{0.0};
     bool tornDown_ = false;
 };
 

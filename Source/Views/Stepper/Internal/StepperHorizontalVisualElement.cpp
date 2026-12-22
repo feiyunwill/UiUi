@@ -34,6 +34,7 @@ constexpr double highlightSizeDampingRatio = 1.0;
 constexpr double highlightSizeResponse = 0.28;
 constexpr double highlightReleaseDelayFactor = 0.567;
 constexpr double highlightSettlingEpsilon = 0.001;
+constexpr SpringTolerance highlightTolerance{highlightSettlingEpsilon, highlightSettlingEpsilon};
 
 constexpr double mostlyInsideOutset = 70.0;
 
@@ -518,14 +519,14 @@ void StepperHorizontalVisualElement::applyHighlightPresentation(
     View &highlightView, const HighlightAnimationState &state, bool onRight
 ) {
     const auto full = onRight ? rightHighlightFrame() : leftHighlightFrame();
-    const double inset = highlightRestingInset * state.insetProgress;
+    const double inset = highlightRestingInset * state.insetProgress.value();
     const ipr::Rect currentFrame{
         full.origin.x + inset,
         full.origin.y + inset,
         std::max(0.0, full.size.width - 2.0 * inset),
         std::max(0.0, full.size.height - 2.0 * inset)
     };
-    const double clampedAlpha = std::clamp(state.alpha, 0.0, 1.0);
+    const double clampedAlpha = std::clamp(state.alpha.value(), 0.0, 1.0);
     View::performWithoutAnimation([&] {
         highlightView.setFrame(currentFrame);
         highlightView.setAlpha(clampedAlpha);
@@ -538,7 +539,7 @@ void StepperHorizontalVisualElement::syncDividerPillAlpha() {
         return;
     }
     const double highlightOcclusion =
-        std::clamp(std::max(leftHighlightState_.alpha, rightHighlightState_.alpha), 0.0, 1.0);
+        std::clamp(std::max(leftHighlightState_.alpha.value(), rightHighlightState_.alpha.value()), 0.0, 1.0);
     dividerPillView_->setAlpha(1.0 - highlightOcclusion);
 }
 
@@ -571,13 +572,14 @@ void StepperHorizontalVisualElement::updateHighlight(
 
     const bool targetHighlighted = enabled_ && button.isHighlighted();
     if (targetHighlighted && !state.highlighted) {
-        if (!state.animating && state.alpha <= 0.0) {
-            state.insetProgress = 1.0;
-            state.insetVelocity = 0.0;
+        if (!state.animating && state.alpha.value() <= 0.0) {
+            state.insetProgress.snap(1.0);
         }
         state.highlighted = true;
         state.releaseDelay = 0.0;
-        state.alphaVelocity = 0.0;
+        state.alpha.setVelocity(0.0);
+        state.alpha.setTarget(1.0);
+        state.insetProgress.setTarget(0.0);
         if (!animationTimestamp_) {
             if (const auto dispatcher = EventDispatcher::eventDispatcherForView(*this)) {
                 animationTimestamp_ = dispatcher->currentTime();
@@ -588,15 +590,16 @@ void StepperHorizontalVisualElement::updateHighlight(
         setNeedsAnimationUpdate();
     } else if (!targetHighlighted && state.highlighted) {
         state.highlighted = false;
-        state.alphaVelocity = 0.0;
-        if (state.alpha <= highlightSettlingEpsilon) {
-            state.alpha = 0.0;
-            state.insetProgress = 1.0;
-            state.insetVelocity = 0.0;
+        state.alpha.setVelocity(0.0);
+        if (state.alpha.value() <= highlightSettlingEpsilon) {
+            state.alpha.snap(0.0);
+            state.insetProgress.snap(1.0);
             state.releaseDelay = 0.0;
             state.animating = false;
             applyHighlightPresentation(highlightView, state, onRight);
         } else {
+            state.alpha.setTarget(0.0);
+            state.insetProgress.setTarget(0.0);
             state.releaseDelay = highlightOpacitySettlingDuration() * highlightReleaseDelayFactor;
             if (!animationTimestamp_) {
                 if (const auto dispatcher = EventDispatcher::eventDispatcherForView(*this)) {
@@ -614,38 +617,26 @@ bool StepperHorizontalVisualElement::advanceHighlightState(HighlightAnimationSta
         return false;
     }
     if (state.highlighted) {
-        highlightOpacitySpring().update(state.alpha, state.alphaVelocity, 1.0, dt);
-        highlightSizeSpring().update(state.insetProgress, state.insetVelocity, 0.0, dt);
-        const bool opacitySettled = std::abs(state.alpha - 1.0) <= highlightSettlingEpsilon &&
-                                    std::abs(state.alphaVelocity) <= highlightSettlingEpsilon;
-        const bool sizeSettled = std::abs(state.insetProgress) <= highlightSettlingEpsilon &&
-                                 std::abs(state.insetVelocity) <= highlightSettlingEpsilon;
-        if (opacitySettled && sizeSettled) {
-            state.alpha = 1.0;
-            state.alphaVelocity = 0.0;
-            state.insetProgress = 0.0;
-            state.insetVelocity = 0.0;
+        const bool opacityMoving = state.alpha.advance(dt, highlightOpacitySpring(), highlightTolerance);
+        const bool sizeMoving = state.insetProgress.advance(dt, highlightSizeSpring(), highlightTolerance);
+        if (!opacityMoving && !sizeMoving) {
             state.animating = false;
             return false;
         }
         return true;
     }
 
-    highlightSizeSpring().update(state.insetProgress, state.insetVelocity, 0.0, dt);
+    state.insetProgress.advance(dt, highlightSizeSpring(), highlightTolerance);
     const double delayConsumed = std::min(dt, state.releaseDelay);
     state.releaseDelay -= delayConsumed;
     const double fadeDt = dt - delayConsumed;
     if (fadeDt > 0.0) {
-        highlightOpacitySpring().update(state.alpha, state.alphaVelocity, 0.0, fadeDt);
+        state.alpha.advance(fadeDt, highlightOpacitySpring(), highlightTolerance);
     }
-    const bool opacitySettled = state.releaseDelay <= 0.0 &&
-                                std::abs(state.alpha) <= highlightSettlingEpsilon &&
-                                std::abs(state.alphaVelocity) <= highlightSettlingEpsilon;
+    const bool opacitySettled = state.releaseDelay <= 0.0 && state.alpha.isSettled(highlightTolerance);
     if (opacitySettled) {
-        state.alpha = 0.0;
-        state.alphaVelocity = 0.0;
-        state.insetProgress = 1.0;
-        state.insetVelocity = 0.0;
+        state.alpha.snap(0.0);
+        state.insetProgress.snap(1.0);
         state.animating = false;
         return false;
     }

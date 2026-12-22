@@ -4,6 +4,7 @@
 //
 
 #pragma once
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Views/Control/Control.h"
 #include "UiUi/Interactions/FlexInteraction/FlexInteraction.h"
 #include "UiUi/Gestures/ContinuousSelectionGestureRecognizer/ContinuousSelectionGestureRecognizer.h"
@@ -176,9 +177,7 @@ class TabBar : public View {
     std::optional<double> animationTime_;
     uint64_t itemsRevision_ = 0;
     ipr::Rect layoutBounds_;
-    double position_ = 0;
-    double positionVelocity_ = 0;
-    double targetX_ = 0;
+    SpringState position_{0.0, Spring::fromResponse(0.4, 0.85)};
     double selectionInitialX_ = 0;
     double selectionAnchor_ = 0.5;
     bool shouldReselect_ = false;

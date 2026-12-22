@@ -4,6 +4,7 @@
 //
 
 #include "Source/Views/ScrollView/Internal/ScrollPhysics.h"
+#include "UiUi/Animation/Spring.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -16,7 +17,9 @@ double decay(double exponent) {
 }
 
 constexpr double rubberBandCoefficient = 0.55;
-constexpr double bounceResistancePerMillisecond = -0.01005;
+constexpr double bounceSpringResponse = 0.575;
+constexpr double bounceValueThreshold = 0.5;
+constexpr double pagingSpringResponse = 0.35;
 
 } // namespace
 
@@ -59,6 +62,23 @@ offsetWithoutDecorationForRubberBandOffset(double offset, double maxOffset, doub
     // Programmatic offsets can exceed the asymptote, unlike a rubber-banded drag.
     const double bounded = std::min(std::abs(distance), range * (1 - 1e-9));
     return edge + std::copysign(range * bounded / (range - bounded) / rubberBandCoefficient, distance);
+}
+
+double bounceReleaseVelocityForOffset(double offset, double velocity, double minOffset, double maxOffset) {
+    maxOffset = std::max(minOffset, maxOffset);
+    double overflow = 0.0;
+    if (offset < minOffset) {
+        overflow = offset - minOffset;
+    } else if (offset > maxOffset) {
+        overflow = offset - maxOffset;
+    } else {
+        return velocity;
+    }
+    const double restoringVelocity = -overflow / 100.0;
+    if (velocity * overflow > 0.0) {
+        return velocity + restoringVelocity;
+    }
+    return restoringVelocity;
 }
 
 void getStandardDecelerationOffset(
@@ -124,17 +144,15 @@ bool getBouncingDecelerationOffset(
         }
     }
     if (remaining > 0) {
-        const double factor = decay(decelerationLnFactor * remaining);
-        const double resistance = decay(remaining * bounceResistancePerMillisecond);
-        const double edge = offset >= min ? max : min;
-        offset = edge + resistance * (offset - edge);
-        offset =
-            offset + (1 - factor) * (decelerationFactor * resistance * velocity) / (1 - decelerationFactor);
-        velocity = factor * resistance * velocity;
+        static const Spring bounceSpring = Spring::fromResponse(bounceSpringResponse, 1.0);
+        const double edge = (offset - min < max - offset) ? min : max;
+        double velocityPerSecond = velocity * 1000.0;
+        bounceSpring.update(offset, velocityPerSecond, edge, remaining * 0.001);
+        velocity = velocityPerSecond * 0.001;
         fastScrollCount = 0;
         fastScrollMultiplier = 1;
     }
-    if (offset <= min - 0.5 || offset >= max + 0.5) {
+    if (offset <= min - bounceValueThreshold || offset >= max + bounceValueThreshold) {
         fastScrollCount = 0;
         fastScrollMultiplier = 1;
         return true;
@@ -149,13 +167,14 @@ bool getPagingDecelerationOffset(
     ipr::Point pageDecelerationTarget,
     PagingDirection &horizontalDirection,
     PagingDirection &verticalDirection,
-    double pagingSpringPull,
-    double pagingFriction,
     double accuracy
 ) {
     if (timeInterval <= 0) {
         return false;
     }
+    static const Spring pagingSpring = Spring::fromResponse(pagingSpringResponse, 1.0);
+    const double dt = std::min(timeInterval, 10000.0) * 0.001;
+    const double pixelTolerance = 0.5 / std::max(1.0, accuracy);
     const auto axis = [&](double &position, double &speed, double target, PagingDirection &direction) {
         const auto passed = [&](double value) {
             switch (direction) {
@@ -169,21 +188,10 @@ bool getPagingDecelerationOffset(
             return false;
         };
         const bool passedBefore = direction == PagingDirection::None || passed(position);
-        const double original = position;
-        double distance = 0;
-        // A suspended host must not perform unbounded integration work.
-        const unsigned steps = static_cast<unsigned>(std::min(timeInterval, 10000.0));
-        for (unsigned i = 0; i < steps; ++i) {
-            distance = target - position;
-            speed = (speed + distance * pagingSpringPull) * pagingFriction;
-            position += speed;
-        }
-        position = roundToPixel(position, accuracy);
-        if (position != target && position == original && std::abs(speed) < 0.5) {
-            position = roundToPixel(position + (distance < 0 ? -1 : 1) / accuracy, accuracy);
-        }
-        const bool settled =
-            std::abs(speed) < 0.01 && std::abs(distance) <= 1 && std::abs(position - target) < 5;
+        double velocityPerSecond = speed * 1000.0;
+        pagingSpring.update(position, velocityPerSecond, target, dt);
+        speed = velocityPerSecond * 0.001;
+        const bool settled = std::abs(position - target) <= pixelTolerance && std::abs(speed) < 0.01;
         const bool crossed = !passedBefore && passed(position) && std::abs(speed) < 0.1;
         if (settled || crossed) {
             position = target;

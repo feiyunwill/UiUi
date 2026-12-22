@@ -170,10 +170,8 @@ class FlexInteraction : public Interaction {
 
     struct GlowTail {
         std::shared_ptr<View> view;
-        double opacity = 0;
-        double opacityVelocity = 0;
-        double scale = 1;
-        double scaleVelocity = 0;
+        SpringState opacity{0.0, Spring::fromResponse(0.5, 1.0)};
+        SpringState scale{1.0, Spring::fromResponse(0.5, 1.0)};
     };
 
     std::vector<GlowTail> glowTails_;
@@ -191,11 +189,12 @@ class FlexInteraction : public Interaction {
     bool contactCancelled_ = false;
     bool releaseAfterSample_ = false;
     ipr::Point translation_, internalTranslation_, initialTouch_;
-    double glowOpacity_ = 0, glowTarget_ = 0, littleOpacity_ = 0;
-    double glowScale_ = 1, glowScaleVelocity_ = 0;
-    double glowVelocity_ = 0, littleVelocity_ = 0;
-    ipr::Point glowLocation_, glowLocationVelocity_;
-    double pulsePosition_ = 0, pulseVelocity_ = 0;
+    SpringState glowOpacity_{0.0, Spring::fromResponse(0.1, 1.0)};
+    SpringState littleOpacity_{0.0, Spring::fromResponse(0.1, 1.0)};
+    SpringState glowScale_{1.0, Spring::fromResponse(0.1, 1.0)};
+    SpringState glowLocationX_{0.0, Spring::fromResponse(0.15, 1.0)};
+    SpringState glowLocationY_{0.0, Spring::fromResponse(0.15, 1.0)};
+    SpringState pulsePosition_{0.0, Spring::fromResponse(0.574, 0.548)};
     bool active_ = false, contact_ = false, dissipated_ = false;
     bool liftEnabled_ = true, flexEnabled_ = true, glowEnabled_ = true;
     FlexActivationMode activationMode_ = FlexActivationMode::Automatic;

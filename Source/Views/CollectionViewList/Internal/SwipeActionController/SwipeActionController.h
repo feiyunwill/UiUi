@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Interactions/Interaction.h"
 #include "UiUi/Traits/TraitCollection.h"
 #include "UiUi/Menus/SwipeActionsConfiguration/SwipeActionsConfiguration.h"
@@ -75,9 +76,7 @@ class SwipeActionController final : public Interaction {
     double direction_ = 1;
     double startOffset_ = 0;
     double confirmationAdjustment_ = 0;
-    double offset_ = 0;
-    double target_ = 0;
-    double velocity_ = 0;
+    SpringState offset_{0.0, Spring::fromResponse(0.45, 1.0)};
     std::optional<double> lastTimestamp_;
     bool tracking_ = false;
     bool confirms_ = false;

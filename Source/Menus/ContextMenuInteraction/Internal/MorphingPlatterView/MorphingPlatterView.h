@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Views/View/View.h"
 #include <functional>
 #include <memory>
@@ -137,21 +138,11 @@ class MorphingPlatterView final : public View {
     ipr::CornerRadii expandedRadii_;
     ipr::Rect lastSourceFrame_;
 
-    double scale_ = 1;
-    double scaleVelocity_ = 0;
-    double scaleTarget_ = 1;
-    double shadowOpacity_ = 0;
-    double shadowVelocity_ = 0;
-    double shadowTarget_ = 0;
-    double radiusProgress_ = 0;
-    double radiusVelocity_ = 0;
-    double radiusTarget_ = 0;
-    double offsetX_ = 0;
-    double offsetXVelocity_ = 0;
-    double offsetXTarget_ = 0;
-    double offsetY_ = 0;
-    double offsetYVelocity_ = 0;
-    double offsetYTarget_ = 0;
+    SpringState scale_{1.0};
+    SpringState shadowOpacity_{0.0};
+    SpringState radiusProgress_{0.0};
+    SpringState offsetX_{0.0};
+    SpringState offsetY_{0.0};
     double expansionProgress_ = 0;
 
     double timestamp_ = -1;

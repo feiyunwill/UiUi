@@ -56,7 +56,7 @@ bool isDark(const TraitCollection &traits) {
 
 constexpr double hiddenSelectionScale = 0.88;
 
-// The info view's.47-second fade (options 327684: begin from current state, curve 5).
+// Highlight fade duration for the segment content view.
 constexpr double highlightDuration = 0.47;
 } // namespace
 

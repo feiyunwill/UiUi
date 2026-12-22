@@ -6,6 +6,7 @@
 #include "UiUi/Views/LiquidLens/LiquidLensView.h"
 #include "Source/Views/LiquidLens/Internal/MaterialUtilities.h"
 #include "Source/Views/LiquidLens/Internal/MaterialView.h"
+#include "UiUi/Animation/SpringState.h"
 #include "UiUi/Application/Window.h"
 #include "UiUi/Application/WindowScene.h"
 #include "UiUi/Events/EventDispatcher.h"
@@ -16,36 +17,11 @@
 #include "Path/Path.h"
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 #include <stdexcept>
 #include <utility>
 
 namespace uiui {
 namespace {
-struct ScalarSpring {
-    double value_ = 0;
-    double velocity_ = 0;
-    double target_ = 0;
-    Spring spring_ = Spring::fromResponse(0.25, 1);
-
-    void retarget(double next, double response, double damping, double impulse) {
-        const double frequency = 2 * std::numbers::pi / response;
-        velocity_ += (next - target_) * frequency * frequency * impulse;
-        target_ = next;
-        spring_ = Spring::fromResponse(response, damping);
-    }
-
-    bool advance(double dt) {
-        spring_.update(value_, velocity_, target_, dt);
-        if (std::abs(value_ - target_) < 0.00001 && std::abs(velocity_) < 0.0001) {
-            value_ = target_;
-            velocity_ = 0;
-            return false;
-        }
-        return true;
-    }
-};
-
 class FlexDelegate final : public FlexInteractionDelegate {
     public:
     std::function<void()> update_;
@@ -76,8 +52,8 @@ struct LiquidLensView::Storage {
     std::optional<ipr::Size> cutoutSize_;
     std::shared_ptr<ipr::PortalLayer> portal_ = std::make_shared<ipr::PortalLayer>();
     std::function<void()> geometryChanged_;
-    ScalarSpring expansion_;
-    ScalarSpring lift_;
+    SpringState expansion_{0.0, Spring::fromResponse(0.25, 1.0)};
+    SpringState lift_{0.0, Spring::fromResponse(0.25, 1.0)};
     ipr::Point center_;
     ipr::Size restingSize_{37, 24};
     ipr::Size liftedSize_{58, 115.0 / 3};
@@ -254,10 +230,8 @@ void LiquidLensView::actuallySetLifted(
         s.unliftDelayAlongside_ = {};
         s.timestamp_.reset();
         retarget(lifted);
-        s.expansion_.value_ = s.expansion_.target_;
-        s.expansion_.velocity_ = 0;
-        s.lift_.value_ = s.lift_.target_;
-        s.lift_.velocity_ = 0;
+        s.expansion_.snap(s.expansion_.target());
+        s.lift_.snap(s.lift_.target());
         if (!lifted) {
             s.material_->removeInteraction(s.flex_);
             s.material_->addInteraction(s.flex_);
@@ -281,11 +255,11 @@ bool LiquidLensView::isLifted() const {
 }
 
 double LiquidLensView::liftProgress() const {
-    return storage_->lift_.value_;
+    return storage_->lift_.value();
 }
 
 double LiquidLensView::expansionProgress() const {
-    return storage_->expansion_.value_;
+    return storage_->expansion_.value();
 }
 
 FlexUpdate LiquidLensView::flexOutput() const {
@@ -299,10 +273,10 @@ std::shared_ptr<FlexInteraction> LiquidLensView::flexInteraction() const {
 ipr::Rect LiquidLensView::lensRect() const {
     const auto &s = *storage_;
     const double width = std::max(
-        0.0, s.restingSize_.width + (s.liftedSize_.width - s.restingSize_.width) * s.expansion_.value_
+        0.0, s.restingSize_.width + (s.liftedSize_.width - s.restingSize_.width) * s.expansion_.value()
     );
     const double height = std::max(
-        0.0, s.restingSize_.height + (s.liftedSize_.height - s.restingSize_.height) * s.expansion_.value_
+        0.0, s.restingSize_.height + (s.liftedSize_.height - s.restingSize_.height) * s.expansion_.value()
     );
     return {s.center_.x - width / 2, s.center_.y - height / 2, width, height};
 }
@@ -429,7 +403,7 @@ void LiquidLensView::updatePortal() {
     for (auto view = shared_from_this(); view; view = view->superview()) {
         visible = visible && !view->isHidden();
     }
-    const double progress = std::clamp(4 * s.lift_.value_, 0.0, 1.0);
+    const double progress = std::clamp(4 * s.lift_.value(), 0.0, 1.0);
     if (!container || !visible || progress == 0 || !window() || container->window() != window()) {
         s.portal_->removeFromSuperlayer();
         s.material_->setPortalProgress(0);
@@ -469,8 +443,8 @@ void LiquidLensView::updateMaterial() {
     s.material_->setCenter(s.center_);
     s.material_->update(
         rect,
-        s.lift_.value_,
-        s.expansion_.value_,
+        s.lift_.value(),
+        s.expansion_.value(),
         flexOutput(),
         s.style_ == LiquidLensStyle::Small,
         s.warpsBelow_
@@ -488,7 +462,7 @@ bool LiquidLensView::advanceAnimations(double timestamp) {
     for (auto ancestor = superview(); ancestor; ancestor = ancestor->superview()) {
         if (ancestor->isHidden()) {
             const auto flex = flexOutput();
-            if (s.lifted_ || s.unliftDelayDeadline_ || s.expansion_.value_ != 0 || s.lift_.value_ != 0 ||
+            if (s.lifted_ || s.unliftDelayDeadline_ || s.expansion_.value() != 0 || s.lift_.value() != 0 ||
                 flex.scale != ipr::Point{1, 1} || flex.translation != ipr::Point{}) {
                 forceUnliftWithoutAnimations();
             }
@@ -509,15 +483,15 @@ bool LiquidLensView::advanceAnimations(double timestamp) {
     if (release) {
         beforeRelease = std::clamp(*s.unliftDelayDeadline_ - (timestamp - dt), 0.0, dt);
     }
-    bool expansionPending = s.expansion_.advance(beforeRelease);
-    bool liftPending = s.lift_.advance(beforeRelease);
+    bool expansionPending = s.expansion_.advance(beforeRelease, SpringTolerance::fine());
+    bool liftPending = s.lift_.advance(beforeRelease, SpringTolerance::fine());
     if (release) {
         // The timer block lowers the lens with the latest alongside animations, in the unlift spring.
         s.unliftDelayDeadline_.reset();
         const auto alongside = std::exchange(s.unliftDelayAlongside_, {});
         actuallySetLifted(false, true, alongside);
-        expansionPending = s.expansion_.advance(dt - beforeRelease);
-        liftPending = s.lift_.advance(dt - beforeRelease);
+        expansionPending = s.expansion_.advance(dt - beforeRelease, SpringTolerance::fine());
+        liftPending = s.lift_.advance(dt - beforeRelease, SpringTolerance::fine());
     }
     if (!s.lifted_ && !expansionPending && !liftPending) {
         s.flex_->deactivate();

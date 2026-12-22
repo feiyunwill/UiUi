@@ -4,18 +4,21 @@
 //
 
 #include "UiUi/Animation/Spring.h"
-#include "Tests/Animation/SpringReference.h"
+#include "UiUi/Animation/SpringState.h"
 #include <array>
-#include <unordered_set>
-#include <type_traits>
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
+#include <type_traits>
+#include <unordered_set>
 
 namespace {
 void near(double actual, double expected, double tolerance = 1e-8) {
     if (!std::isfinite(actual) || std::abs(actual - expected) > tolerance) {
+        std::cerr << "near failed: actual=" << actual << ", expected=" << expected
+                  << ", tolerance=" << tolerance << '\n';
         throw std::runtime_error("Spring numerical check failed");
     }
 }
@@ -28,9 +31,7 @@ template <typename Function> void rejects(Function function) {
     }
     throw std::runtime_error("Spring accepted invalid input");
 }
-} // namespace
 
-namespace {
 void require(bool condition, const char *message) {
     if (!condition) {
         throw std::runtime_error(message);
@@ -101,91 +102,132 @@ template <> struct uiui::VectorArithmetic<NamedValue> : uiui::AdditiveArithmetic
 };
 
 namespace {
-void sameNumber(double actual, double expected, std::size_t row, std::size_t column) {
-    if ((std::isnan(actual) && std::isnan(expected)) || actual == expected) {
-        return;
-    }
-    if (std::isfinite(actual) && std::isfinite(expected) &&
-        std::abs(actual - expected) <= 1e-10 * std::max(1.0, std::abs(expected))) {
-        return;
-    }
-    std::cerr << "Reference row " << row << ", column " << column << ": " << actual << " != " << expected
-              << '\n';
-    throw std::runtime_error("Respring reference mismatch");
-}
-
-void referenceParity() {
+void settlingDurationAndRoundTrip() {
     using uiui::Spring;
-    const double inf = std::numeric_limits<double>::infinity();
-    const double nan = std::numeric_limits<double>::quiet_NaN();
-    const std::array springs{
-        Spring(),
-        Spring(0.7, 0.2),
-        Spring(0.3, 1.2),
-        Spring(0.7, -0.2),
-        Spring(0.7, -1.2),
-        Spring::fromResponse(0.4, 0.8),
-        Spring::fromResponse(0.2, 1.8),
-        Spring::fromResponse(1.3, -0.1),
-        Spring::fromResponse(1, 1),
-        Spring::fromPhysical(0.6, 120, 1.1),
-        Spring::fromPhysical(0.6, 0.1, 10, true),
-        Spring::fromPhysical(0, 50, 0.4),
-        Spring::fromSettlingDuration(0.5, 0.3),
-        Spring::fromSettlingDuration(0.4, 0.8),
-        Spring::fromSettlingDuration(0.1, 0.1),
-        Spring::fromSettlingDuration(0.456, 0.321),
-        Spring::fromSettlingDuration(11, 0.9),
-        Spring::fromSettlingDuration(2, 20),
-        Spring::fromSettlingDuration(0, 0),
-        Spring::fromSettlingDuration(inf, inf),
-        Spring::fromSettlingDuration(nan, nan),
-        Spring::fromSettlingDuration(-inf, -inf),
-        Spring::fromSettlingDuration(-inf, inf),
-        Spring::fromSettlingDuration(inf, -inf),
-        Spring::fromSettlingDuration(0, inf),
-        Spring::fromSettlingDuration(inf, 0),
-        Spring::fromSettlingDuration(1e2, 1e3),
-        Spring::fromSettlingDuration(0.7, 0.6, 0.02)
-    };
-    for (std::size_t row = 0; row < springs.size(); ++row) {
-        const auto &s = springs[row];
-        auto expected = springReference::samples[row];
-        // Deliberate corrections: signed stiffness, and the derivative's constant term.
-        if (expected[0] < 0) {
-            const double stiffnessDifference = -2 * expected[2] * expected[0] * expected[0];
-            expected[7] += stiffnessDifference;
-            expected[10] -= 1.2;
-            expected[11] += stiffnessDifference * (1.2 - 0.1);
-        }
-        const std::array actual{
-            s.angularFrequency(),
-            s.decayConstant(),
-            s.mass(),
-            s.duration(),
-            s.bounce(),
-            s.response(),
-            s.dampingRatio(),
-            s.stiffness(),
-            s.damping(),
-            s.value(1.2, 0.1, 0.2),
-            s.velocity(1.2, 0.1, 0.2),
-            s.force(1.2, 0.1, 0.2),
-            s.settlingDuration(),
-            s.settlingDuration(10.0, 1.0, 0.01)
-        };
-        for (std::size_t column = 0; column < actual.size(); ++column) {
-            sameNumber(actual[column], expected[column], row, column);
-        }
-    }
-    const Spring undamped(0.5, 1);
+
+    // Boundary and degenerate cases.
+    const Spring undamped(0.5, 1.0);
     require(std::isinf(undamped.settlingDuration()), "Undamped spring must have infinite settling duration");
     const Spring critical;
-    near(critical.settlingDuration(0.0, 0.0, 0.001), 0);
+    near(critical.settlingDuration(0.0, 0.0, 0.001), 0.0);
     near(critical.value(1.2, 0.2), critical.value(1.2, 0.0, 0.2));
     near(critical.velocity(1.2, 0.2), critical.velocity(1.2, 0.0, 0.2));
     near(critical.settlingDuration(1.2, 0.01), critical.settlingDuration(1.2, 0.0, 0.01));
-    near(Spring::fromResponse(1000, 1).settlingDuration(), 0);
+
+    // At and beyond settlingDuration, residual displacement stays within epsilon across all damping regimes.
+    const std::array ratios{0.15, 0.5, 0.85, 1.0, 1.5, 3.0};
+    const std::array initialVelocities{-5.0, 0.0, 2.5};
+    constexpr double epsilon = 1e-3;
+    for (const double ratio : ratios) {
+        const Spring s = Spring::fromResponse(0.45, ratio);
+        for (const double v0 : initialVelocities) {
+            const double duration = s.settlingDuration(1.0, v0, epsilon);
+            require(std::isfinite(duration) && duration > 0.0, "Settling duration must be finite and positive");
+            for (const double extra : {0.0, 0.05, 0.25, 1.0}) {
+                const double residual = std::abs(s.value(1.0, v0, duration + extra) - 1.0);
+                require(
+                    residual <= epsilon * 1.05,
+                    "Residual displacement at or after settlingDuration exceeded epsilon"
+                );
+            }
+        }
+    }
+
+    // Round-trip: Spring::fromSettlingDuration produces a spring whose settlingDuration matches target.
+    const std::array roundTripCases{
+        std::array{0.5, 0.3, 0.0, 0.001},
+        std::array{0.4, 0.8, 0.0, 0.001},
+        std::array{0.7, 1.0, 0.0, 0.001},
+        std::array{0.6, 1.5, 0.0, 0.001},
+        std::array{0.8, 0.6, 2.0, 0.005},
+        std::array{0.8, 1.0, -3.0, 0.005},
+        std::array{0.8, 1.4, 1.5, 0.005},
+    };
+    for (const auto &c : roundTripCases) {
+        const double targetDuration = c[0];
+        const double dampingRatio = c[1];
+        const double initialVelocity = c[2];
+        const double eps = c[3];
+        const Spring solved =
+            Spring::fromSettlingDuration(targetDuration, dampingRatio, initialVelocity, eps);
+        near(solved.dampingRatio(), dampingRatio, 1e-6);
+        const double actualDuration = solved.settlingDuration(1.0, initialVelocity, eps);
+        near(actualDuration, targetDuration, 1e-3);
+    }
+
+    // Non-positive or non-finite settling inputs remain safe and finite-valued.
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (const Spring &edge : {
+             Spring::fromSettlingDuration(0.0, 1.0),
+             Spring::fromSettlingDuration(-1.0, 0.8),
+             Spring::fromSettlingDuration(inf, 1.0),
+             Spring::fromSettlingDuration(nan, 1.0),
+             Spring::fromSettlingDuration(0.5, 0.0),
+             Spring::fromSettlingDuration(0.5, nan),
+         }) {
+        require(std::isfinite(edge.mass()) && edge.mass() > 0.0, "Edge spring mass must remain valid");
+    }
+}
+
+void springStateOperations() {
+    using namespace uiui;
+
+    SpringState state(0.0, Spring::fromResponse(0.3, 0.8));
+    require(!state.isRunning() && state.isSettled(), "Fresh SpringState starts settled");
+
+    // Retarget with impulse injects delta * stiffness * impulse into velocity.
+    const Spring spring = Spring::fromResponse(0.25, 0.7);
+    state.retarget(10.0, spring, 0.02);
+    near(state.velocity(), 10.0 * spring.stiffness() * 0.02);
+    require(state.isRunning(), "Retarget marks SpringState running");
+
+    // Advancing matches direct Spring::update.
+    double refVal = 0.0;
+    double refVel = state.velocity();
+    spring.update(refVal, refVel, 10.0, 0.05);
+    require(state.advance(0.05, SpringTolerance::precise()), "Spring still moving after 50 ms");
+    near(state.value(), refVal);
+    near(state.velocity(), refVel);
+
+    // retargetKeepingSpring preserves spring parameters while running.
+    state.retargetKeepingSpring(20.0);
+    near(state.target(), 20.0);
+    require(state.spring() == spring, "retargetKeepingSpring preserves active spring");
+
+    // shiftTarget shifts both value and target by the same delta.
+    const double beforeShift = state.value();
+    state.shiftTarget(25.0);
+    near(state.value(), beforeShift + 5.0);
+    near(state.target(), 25.0);
+
+    // Advance until settled.
+    bool running = true;
+    for (int i = 0; i < 600 && running; ++i) {
+        running = state.advance(1.0 / 60.0, SpringTolerance::precise());
+    }
+    require(!running && !state.isRunning(), "SpringState settles to rest");
+    near(state.value(), 25.0);
+    near(state.velocity(), 0.0);
+
+    // retargetKeepingSpring snaps immediately when idle.
+    state.retargetKeepingSpring(30.0);
+    require(!state.isRunning(), "retargetKeepingSpring snaps when idle");
+    near(state.value(), 30.0);
+
+    // clampedValue applies floor without mutating value.
+    state.snap(-2.0);
+    near(state.clampedValue(0.0), 0.0);
+    near(state.value(), -2.0);
+
+    // BasicSpringState works with vector arithmetic types.
+    BasicSpringState<Vector2> vecState(Vector2{0.0, 0.0}, Spring::fromResponse(0.3, 1.0));
+    vecState.setTarget(Vector2{30.0, -40.0});
+    for (int i = 0; i < 300 && vecState.advance(1.0 / 60.0, SpringTolerance::standard()); ++i) {
+    }
+    near(vecState.value().x, 30.0);
+    near(vecState.value().y, -40.0);
+    require(!vecState.isRunning(), "Vector BasicSpringState settles to rest");
 }
 
 void vectorArithmetic() {
@@ -246,8 +288,19 @@ void vectorArithmetic() {
             near(velocity.x, vx);
         }
         const double vectorDuration = s.settlingDuration(Vector2{3, 4}, Vector2{0.6, 0.8}, 0.001);
-        sameNumber(vectorDuration, s.settlingDuration(5, 1, 0.001), 0, 0);
-        sameNumber(s.settlingDuration(Vector2{3, 4}), s.settlingDuration(5), 0, 0);
+        const double scalarDuration = s.settlingDuration(5, 1, 0.001);
+        if (std::isinf(scalarDuration)) {
+            require(std::isinf(vectorDuration), "Vector undamped settlingDuration must be infinite");
+        } else {
+            near(vectorDuration, scalarDuration);
+        }
+        const double vectorDefault = s.settlingDuration(Vector2{3, 4});
+        const double scalarDefault = s.settlingDuration(5);
+        if (std::isinf(scalarDefault)) {
+            require(std::isinf(vectorDefault), "Vector undamped default settlingDuration must be infinite");
+        } else {
+            near(vectorDefault, scalarDefault);
+        }
         near(s.value(target, 0.2).x, s.value(10, 0.2));
         near(s.velocity(target, 0.2).x, s.velocity(10, 0.2));
         near(s.value(NamedValue{2}, 0.2).amount, s.value(2, 0.2));
@@ -331,12 +384,13 @@ int main() {
                 near(s.velocity(3, -2, 100), 0);
             }
         }
-        const auto critical = Spring::fromResponse(2 * std::acos(-1.0), 1);
+        const auto critical = Spring::fromResponse(2 * std::numbers::pi, 1);
         near(critical.value(1, 0, 1), 1 - 2 / std::exp(1.0));
         near(critical.velocity(1, 0, 1), 1 / std::exp(1.0));
-        const auto undamped = Spring::fromResponse(2 * std::acos(-1.0), 0);
-        near(undamped.value(1, 0, std::acos(-1.0)), 2);
-        referenceParity();
+        const auto undamped = Spring::fromResponse(2 * std::numbers::pi, 0);
+        near(undamped.value(1, 0, std::numbers::pi), 2);
+        settlingDurationAndRoundTrip();
+        springStateOperations();
         vectorArithmetic();
         valueSemantics();
         rejects([&] {
