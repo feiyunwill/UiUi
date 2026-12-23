@@ -108,6 +108,20 @@ void delivery() {
         require(amount == 1, "Observers must read the latest value");
     }
 }
+
+void unsubscribeBeforeNestedChange() {
+    state().setGlassTintAmount(0.5);
+    int calls = 0;
+    Subscription own;
+    own = state().observeGlassTintAmount([&] {
+        ++calls;
+        own = {};
+        state().setGlassTintAmount(0.9);
+    });
+    state().setGlassTintAmount(0.2);
+    require(calls == 1, "A nested change must skip an observer that just unsubscribed");
+    require(state().glassTintAmount() == 0.9, "The nested change must take effect");
+}
 } // namespace
 
 int main() {
@@ -115,6 +129,7 @@ int main() {
         values();
         subscriptions();
         delivery();
+        unsubscribeBeforeNestedChange();
         std::cout << "UiUi global state tests passed\n";
         return 0;
     } catch (const std::exception &error) {

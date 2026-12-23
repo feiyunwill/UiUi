@@ -16,11 +16,13 @@ void GlobalState::setGlassTintAmount(double amount) {
         return;
     }
     glassTintAmount_ = amount;
-    // Observers may subscribe and unsubscribe while they run, so they run from a copy of the list. The lock
-    // skips an observer that has ended since and keeps the one that runs alive until it returns.
+    // Observers may subscribe and unsubscribe while they run, so they run from a copy of the list.
     const auto observers = glassTintAmountObservers_;
     for (const auto &observer : observers) {
-        if (const auto callback = observer.lock()) {
+        if (auto registration = observer.lock()) {
+            // Keep the callable alive without prolonging the subscription across a nested change.
+            const auto callback = registration->callback;
+            registration.reset();
             (*callback)();
         }
     }
@@ -28,8 +30,9 @@ void GlobalState::setGlassTintAmount(double amount) {
 
 Subscription GlobalState::observeGlassTintAmount(std::function<void()> callback) {
     std::erase_if(glassTintAmountObservers_, [](const auto &observer) { return observer.expired(); });
-    const auto registered = std::make_shared<const std::function<void()>>(std::move(callback));
-    glassTintAmountObservers_.push_back(registered);
-    return Subscription(registered);
+    auto registration = std::make_shared<Subscription::Registration>();
+    registration->callback = std::make_shared<const std::function<void()>>(std::move(callback));
+    glassTintAmountObservers_.push_back(registration);
+    return Subscription(std::move(registration));
 }
 } // namespace uiui::detail

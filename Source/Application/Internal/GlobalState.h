@@ -17,17 +17,20 @@ class [[nodiscard]] Subscription {
 
     // Whether it keeps an observer registered.
     explicit operator bool() const {
-        return callback_ != nullptr;
+        return registration_ != nullptr;
     }
 
     private:
     friend class GlobalState;
 
-    explicit Subscription(std::shared_ptr<const std::function<void()>> callback)
-        : callback_(std::move(callback)) {}
+    struct Registration {
+        std::shared_ptr<const std::function<void()>> callback;
+    };
 
-    // The observer list only refers to the callback, so the callback is registered while this lives.
-    std::shared_ptr<const std::function<void()>> callback_;
+    explicit Subscription(std::shared_ptr<Registration> registration)
+        : registration_(std::move(registration)) {}
+
+    std::shared_ptr<Registration> registration_;
 };
 
 // The system's preferences that every scene and window of the process shares. The host supplies the values.
@@ -57,6 +60,6 @@ class GlobalState {
     GlobalState() = default;
 
     double glassTintAmount_ = defaultGlassTintAmount;
-    std::vector<std::weak_ptr<const std::function<void()>>> glassTintAmountObservers_;
+    std::vector<std::weak_ptr<Subscription::Registration>> glassTintAmountObservers_;
 };
 } // namespace uiui::detail
