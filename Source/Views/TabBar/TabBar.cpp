@@ -5,6 +5,7 @@
 
 #include "UiUi/Views/TabBar/TabBar.h"
 #include "UiUi/Animation/Spring.h"
+#include "Source/Application/Internal/GlobalState.h"
 #include "Source/Glass/GlassGroupView/GlassGroupView.h"
 #include "Source/Glass/GlassMaterialProvider/GlassMaterialProvider.h"
 #include "Source/Views/TabBar/Internal/ContentView.h"
@@ -70,6 +71,14 @@ void TabBar::ensureSubviews() {
             bar->synchronizeLensContent();
         }
     });
+    // Like the traits' changes, resolves the glass without a layout pass, which would set the platter's frame
+    // under its Flex transform.
+    glassTintSubscription_ =
+        std::make_unique<detail::Subscription>(detail::GlobalState::shared().observeGlassTintAmount([weak] {
+            if (auto bar = weak.lock()) {
+                bar->updatePlatterGlass();
+            }
+        }));
 }
 
 std::optional<TabBarItem> TabBar::selectedItem() const {

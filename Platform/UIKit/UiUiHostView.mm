@@ -5,6 +5,7 @@
 
 #import "Platform/UIKit/include/UiUiHostView.h"
 #import <QuartzCore/CAMetalLayer.h>
+#import <dlfcn.h>
 #import <objc/message.h>
 #import <os/log.h>
 #include "Platform/Apple/Presentation/FrameMetricsLog.h"
@@ -15,6 +16,7 @@
 #include "Platform/UIKit/Internal/UIKitFeedbackPerformer.h"
 #include "Metal/LayerRenderer.h"
 #include "Metal/RenderThread.h"
+#include "Source/Application/Internal/GlobalState.h"
 #include "UiUi/Application/Application.h"
 #include <algorithm>
 #include <cmath>
@@ -40,6 +42,43 @@ uiui::UserInterfaceSizeClass sizeClass(UIUserInterfaceSizeClass sizeClass) {
         default:
             return uiui::UserInterfaceSizeClass::Unspecified;
     }
+}
+
+// Reads the Liquid Glass slider of iOS 27's settings, clear (0) to tinted (1), from UIKit's private
+// UIViewGlassGetTintAmount; no public API gives it. The function is missing on earlier systems.
+void refreshGlassTintAmount() {
+    using uiui::detail::GlobalState;
+    using GetTintAmount = NSNumber *(*)(void);
+    static const auto getTintAmount =
+        reinterpret_cast<GetTintAmount>(dlsym(RTLD_DEFAULT, "UIViewGlassGetTintAmount"));
+    NSNumber *const value = getTintAmount ? getTintAmount() : nil;
+    double amount = value ? value.doubleValue : GlobalState::defaultGlassTintAmount;
+    if (!(amount >= 0 && amount <= 1)) {
+        amount = GlobalState::defaultGlassTintAmount;
+    }
+    GlobalState::shared().setGlassTintAmount(amount);
+}
+
+// Follows the amount for every host view of the process.
+void installGlassTintBridge() {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      const auto name = static_cast<NSString * __unsafe_unretained *>(
+          dlsym(RTLD_DEFAULT, "UIViewGlassTintAmountDidChangeNotification")
+      );
+      if (name && *name) {
+          [NSNotificationCenter.defaultCenter addObserverForName:*name
+                                                          object:nil
+                                                           queue:NSOperationQueue.mainQueue
+                                                      usingBlock:^(NSNotification *) {
+                                                        refreshGlassTintAmount();
+                                                      }];
+      }
+      // Besides the first value, this call is what makes UIKit post the notification: until the first
+      // UIViewGlassGetTintAmount, UIKit doesn't listen for the system's changes in an app without native
+      // glass.
+      refreshGlassTintAmount();
+    });
 }
 
 uiui::ContentSizeCategory contentSizeCategory(UIContentSizeCategory category) {
@@ -240,6 +279,7 @@ double transformScaleValueForScale(double scale) {
             _fixedClock = std::make_shared<double>(1.0);
             _windowScene->setMediaTimeSource([clock = _fixedClock] { return *clock; });
         }
+        installGlassTintBridge();
         _contentWindow = std::make_shared<uiui::Window>();
         if (controller) {
             _contentWindow->setRootViewController(controller);
@@ -829,6 +869,8 @@ static void UiUiSetScrollToTopRegistration(UIWindow *window, UIView *view, BOOL 
     if (notification.object != self.window.windowScene) {
         return;
     }
+    // The slider may have moved while the app was suspended.
+    refreshGlassTintAmount();
     [self _setDisplayLinkPaused:NO];
     if (_renderThread) {
         [self _updateRenderThreadSuspension];

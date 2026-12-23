@@ -7,6 +7,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CADisplayLink.h>
 #import <os/log.h>
+#include "Source/Application/Internal/GlobalState.h"
 #include "Metal/LayerRenderer.h"
 #include "Metal/RenderThread.h"
 #include "UiUi/Application/Application.h"
@@ -38,6 +39,37 @@ void applyOpacityCullThreshold(ipr::metal::LayerRenderer &renderer) {
         // verbatim and only skips invisible layers.
         renderer.setOpacityCullThreshold(atof(epsilon));
     }
+}
+
+// Reads the Liquid Glass slider of macOS 27's settings, clear (0) to tinted (1), from AppKit's private
+// NSGlassTintAmount default; no public API gives it. The default is missing on earlier systems.
+void refreshGlassTintAmount() {
+    using uiui::detail::GlobalState;
+    double amount = GlobalState::defaultGlassTintAmount;
+    const id value = [NSUserDefaults.standardUserDefaults objectForKey:@"NSGlassTintAmount"];
+    // A launch argument sets the default as a string.
+    if ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class]) {
+        amount = [value doubleValue];
+    }
+    if (!(amount >= 0 && amount <= 1)) {
+        amount = GlobalState::defaultGlassTintAmount;
+    }
+    GlobalState::shared().setGlassTintAmount(amount);
+}
+
+// Follows the amount for every host view of the process: now, and when the app becomes active, as the
+// slider may have moved in System Settings.
+void installGlassTintBridge() {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification
+                                                      object:nil
+                                                       queue:NSOperationQueue.mainQueue
+                                                  usingBlock:^(NSNotification *) {
+                                                    refreshGlassTintAmount();
+                                                  }];
+      refreshGlassTintAmount();
+    });
 }
 
 uint32_t modifiers(NSEventModifierFlags flags) {
@@ -211,6 +243,7 @@ uiui::Key keyForEvent(NSEvent *event) {
             _fixedClock = std::make_shared<double>(1.0);
             _windowScene->setMediaTimeSource([clock = _fixedClock] { return *clock; });
         }
+        installGlassTintBridge();
         _contentWindow = std::make_shared<uiui::Window>();
         if (controller) {
             _contentWindow->setRootViewController(controller);

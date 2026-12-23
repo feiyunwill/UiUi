@@ -8,6 +8,7 @@
 #include "UiUi/Views/ScrollView/ScrollView.h"
 #include <array>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace uiui {
@@ -29,6 +30,8 @@ class VisualEffectShowcaseView final : public uiui::View {
 
     const std::shared_ptr<uiui::Slider> &spacingSlider() const;
 
+    const std::shared_ptr<uiui::Slider> &tintAmountSlider() const;
+
     const std::shared_ptr<uiui::SegmentedControl> &wallpaperPicker() const;
 
     double blockCornerRadius() const;
@@ -36,6 +39,10 @@ class VisualEffectShowcaseView final : public uiui::View {
     void applyBlockCornerRadius(double radius);
 
     void applyGlassSpacing(double spacing);
+
+    // Previews a glass tint amount, clear (0) to tinted (1), in the showcase's glass alone; nullopt follows
+    // the system again.
+    void applyGlassTintAmount(std::optional<double> amount);
 
     protected:
     void layoutSubviews() override;
